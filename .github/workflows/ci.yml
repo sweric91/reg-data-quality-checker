@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12"]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Validate clean sample dataset (expect exit code 0)
+        run: python -m regcheck --trades sample_data/trades.csv --summary sample_data/summary.csv --out-dir out/clean
+      - name: Validate failing sample dataset (expect exit code 1)
+        run: |
+          set +e
+          python -m regcheck --trades sample_data/failing/trades.csv --summary sample_data/failing/summary.csv --out-dir out/failing
+          exit_code=$?
+          set -e
+          echo "regcheck exit code: ${exit_code}"
+          if [ "${exit_code}" -ne 1 ]; then
+            echo "Expected exit code 1 from the intentionally invalid sample dataset."
+            exit 1
+          fi
+
+      - name: Upload audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-reports-python-${{ matrix.python-version }}
+          path: out/
+          if-no-files-found: warn
