@@ -24,13 +24,38 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from regcheck.cli import main as cli_main  # noqa: E402
+from regcheck.config import load_config_file, parse_config_text  # noqa: E402
+from regcheck.models import (  # noqa: E402
+    DECIMAL_CONTEXT,
+    DECIMAL_PRECISION,
+    ConfigError,
+    _parse_decimal,
+    quantize_decimal,
+)
 from regcheck.report import (  # noqa: E402
+    REPORT_HASH_FIELD,
     build_report,
+    compute_report_sha256,
     render_markdown,
+    verify_report_dict,
+    verify_report_file,
     write_reports,
+)
+from regcheck.rules import (  # noqa: E402
+    RECONCILIATION_RULES,
+    SUMMARY_DATASET_RULES,
+    SUMMARY_ROW_RULES,
+    TRADE_DATASET_RULES,
+    TRADE_ROW_RULES,
+    ReconciliationRule,
+    Rule,
+    registered_rule_ids,
 )
 from regcheck.validator import (  # noqa: E402
     InputError,
+    RULE_CATALOG,
+    RULE_DEFINITIONS,
+    RULE_REGISTRY,
     ValidationConfig,
     validate,
 )
@@ -875,8 +900,8 @@ class ReportTests(RegcheckTestCase):
 
         self.assertEqual(report["generated_at_utc"], "2026-12-18T12:00:00Z")
         self.assertEqual(report["overall_status"], "FAIL")
-        self.assertEqual(report["tool"], {"name": "regcheck", "version": "1.0.0"})
-        self.assertEqual(report["report_schema_version"], "1.0")
+        self.assertEqual(report["tool"], {"name": "regcheck", "version": "1.1.0"})
+        self.assertEqual(report["report_schema_version"], "1.1")
         self.assertEqual(report["counts"]["errors"], 16)
         self.assertEqual(report["counts"]["warnings"], 1)
         self.assertEqual(report["counts"]["rows_evaluated"], 26)
@@ -1207,7 +1232,7 @@ class CliTests(RegcheckTestCase):
         with self.assertRaises(SystemExit) as ctx, redirect_stdout(stdout):
             cli_main(["--version"])
         self.assertEqual(ctx.exception.code, 0)
-        self.assertIn("regcheck 1.0.0", stdout.getvalue())
+        self.assertIn("regcheck 1.1.0", stdout.getvalue())
 
     def test_module_entry_point_runs_as_subprocess(self):
         out_dir = self.tmp / "out_subprocess"
@@ -1232,6 +1257,446 @@ class CliTests(RegcheckTestCase):
         self.assertIn("Overall status: PASS", completed.stdout)
         self.assertTrue((out_dir / "audit_report.json").is_file())
         self.assertTrue((out_dir / "audit_report.md").is_file())
+
+
+# ==========================================================================
+# 11. External configuration profiles (--config)
+# ==========================================================================
+
+
+class ConfigProfileTests(RegcheckTestCase):
+    def invoke(self, argv):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = cli_main(argv)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def write_config(self, payload):
+        path = self.tmp / "profile.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def test_empty_profile_equals_default_config(self):
+        path = self.write_config({})
+        self.assertEqual(load_config_file(path).to_dict(), ValidationConfig().to_dict())
+        self.assertEqual(parse_config_text("{}"), ValidationConfig())
+
+    def test_config_from_dict_round_trip(self):
+        config = ValidationConfig(
+            date_from=date(2026, 1, 1),
+            date_to=date(2026, 12, 31),
+            min_notional=Decimal("1.00"),
+            max_notional=Decimal("500000"),
+            max_abs_net_amount=Decimal("25000"),
+            allowed_currencies=frozenset({"USD", "KRW"}),
+            allowed_instruments=frozenset({"IRS"}),
+            allowed_statuses=frozenset({"ACTIVE"}),
+            excluded_statuses=frozenset(),
+            reconciliation_tolerance=Decimal("0.50"),
+            max_decimal_places=3,
+        )
+        self.assertEqual(ValidationConfig.from_dict(config.to_dict()), config)
+        self.assertEqual(ValidationConfig.from_dict({}), ValidationConfig())
+
+    def test_profile_via_cli_injects_thresholds_and_tolerance(self):
+        config_path = self.write_config(
+            {
+                "max_notional": "500000",
+                "allowed_currencies": ["USD"],
+                "reconciliation_tolerance": "0.50",
+            }
+        )
+        trades = self.write_csv(
+            "trades.csv",
+            TRADE_HEADER,
+            [trade_row(currency="USD", notional_amount="600000.00", net_amount="10.00")],
+        )
+        summary = self.write_csv(
+            "summary.csv",
+            SUMMARY_HEADER,
+            [summary_row(currency="USD", total_notional="600000.00", total_net_amount="10.00")],
+        )
+        out_dir = self.tmp / "out_profile"
+        code, stdout, _stderr = self.invoke(
+            [
+                "--trades",
+                str(trades),
+                "--summary",
+                str(summary),
+                "--out-dir",
+                str(out_dir),
+                "--config",
+                str(config_path),
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("AMOUNT_THRESHOLD_EXCEEDED", stdout)
+        report = json.loads((out_dir / "audit_report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["parameters"]["max_notional"], "500000")
+        self.assertEqual(report["parameters"]["allowed_currencies"], ["USD"])
+        self.assertEqual(report["parameters"]["reconciliation_tolerance"], "0.50")
+
+    def test_cli_flag_overrides_profile_value(self):
+        config_path = self.write_config({"max_notional": "500000"})
+        trades = self.write_csv(
+            "trades.csv",
+            TRADE_HEADER,
+            [trade_row(currency="USD", notional_amount="600000.00", net_amount="10.00")],
+        )
+        summary = self.write_csv(
+            "summary.csv",
+            SUMMARY_HEADER,
+            [summary_row(currency="USD", total_notional="600000.00", total_net_amount="10.00")],
+        )
+        out_dir = self.tmp / "out_override"
+        code, _stdout, _stderr = self.invoke(
+            [
+                "--trades",
+                str(trades),
+                "--summary",
+                str(summary),
+                "--out-dir",
+                str(out_dir),
+                "--config",
+                str(config_path),
+                "--max-notional",
+                "10000000",
+            ]
+        )
+        self.assertEqual(code, 0)
+        report = json.loads((out_dir / "audit_report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["parameters"]["max_notional"], "10000000")
+
+    def test_profile_without_config_is_identity(self):
+        # Same result with and without an empty profile file.
+        out_plain = self.tmp / "out_plain"
+        out_profile = self.tmp / "out_profile_empty"
+        config_path = self.write_config({})
+        base = [
+            "--trades",
+            str(CLEAN_TRADES),
+            "--summary",
+            str(CLEAN_SUMMARY),
+            "--timestamp",
+            "2026-01-02T03:04:05Z",
+        ]
+        code1, _out1, _err1 = self.invoke(base + ["--out-dir", str(out_plain), "--quiet"])
+        code2, _out2, _err2 = self.invoke(
+            base + ["--out-dir", str(out_profile), "--config", str(config_path), "--quiet"]
+        )
+        self.assertEqual((code1, code2), (0, 0))
+        report_plain = json.loads((out_plain / "audit_report.json").read_text(encoding="utf-8"))
+        report_profile = json.loads(
+            (out_profile / "audit_report.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(report_plain, report_profile)
+
+    def test_new_cli_domain_and_precision_flags(self):
+        out_dir = self.tmp / "out_new_flags"
+        code, stdout, _stderr = self.invoke(
+            [
+                "--trades",
+                str(CLEAN_TRADES),
+                "--summary",
+                str(CLEAN_SUMMARY),
+                "--out-dir",
+                str(out_dir),
+                "--max-decimal-places",
+                "1",
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Overall status: PASS_WITH_WARNINGS", stdout)
+
+        out_dir2 = self.tmp / "out_empty_excluded"
+        code, stdout, _stderr = self.invoke(
+            [
+                "--trades",
+                str(CLEAN_TRADES),
+                "--summary",
+                str(CLEAN_SUMMARY),
+                "--out-dir",
+                str(out_dir2),
+                "--excluded-statuses",
+                "",
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("RECON_COUNT_MISMATCH", stdout)
+
+    def test_invalid_profiles_are_rejected(self):
+        cases = [
+            {"unknown_key": 1},
+            {"date_from": "2026/01/01"},
+            {"min_notional": "NaN"},
+            {"allowed_currencies": []},
+            {"allowed_currencies": "USD,EUR"},
+            {"reconciliation_tolerance": "-1"},
+            {"max_decimal_places": -1},
+            {"date_from": "2030-01-01", "date_to": "2020-01-01"},
+            {"min_notional": "100", "max_notional": "10"},
+            {"allowed_statuses": [""]},
+            {"max_abs_net_amount": True},
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                with self.assertRaises(ConfigError):
+                    ValidationConfig.from_dict(payload)
+
+    def test_malformed_config_files_exit_two(self):
+        bad_json = self.write_raw("bad_profile.json", "{not json")
+        non_object = self.write_raw("list_profile.json", "[1, 2]")
+        for path in (bad_json, non_object, self.tmp / "missing.json"):
+            code, _stdout, stderr = self.invoke(
+                [
+                    "--trades",
+                    str(CLEAN_TRADES),
+                    "--summary",
+                    str(CLEAN_SUMMARY),
+                    "--out-dir",
+                    str(self.tmp / "out_bad_cfg"),
+                    "--config",
+                    str(path),
+                ]
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("regcheck: error: invalid configuration", stderr)
+
+    def test_unknown_profile_key_via_cli_exits_two(self):
+        path = self.write_config({"max_notional": "10", "bogus": 1})
+        code, _stdout, stderr = self.invoke(
+            [
+                "--trades",
+                str(CLEAN_TRADES),
+                "--summary",
+                str(CLEAN_SUMMARY),
+                "--out-dir",
+                str(self.tmp / "out_unknown"),
+                "--config",
+                str(path),
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("unknown configuration key", stderr)
+
+
+# ==========================================================================
+# 12. Declarative rule engine registry
+# ==========================================================================
+
+
+class RuleEngineTests(RegcheckTestCase):
+    def test_registry_covers_catalog_exactly(self):
+        self.assertEqual(registered_rule_ids(), frozenset(RULE_CATALOG))
+        self.assertEqual(len(RULE_CATALOG), 23)
+
+    def test_all_registered_rules_implement_protocols(self):
+        for registry in (
+            TRADE_DATASET_RULES,
+            SUMMARY_DATASET_RULES,
+            TRADE_ROW_RULES,
+            SUMMARY_ROW_RULES,
+        ):
+            for rule in registry:
+                self.assertIsInstance(rule, Rule)
+        for rule in RECONCILIATION_RULES:
+            self.assertIsInstance(rule, ReconciliationRule)
+
+    def test_definitions_match_catalog_metadata(self):
+        self.assertEqual(
+            [definition.rule_id for definition in RULE_DEFINITIONS],
+            list(RULE_CATALOG),
+        )
+        for definition in RULE_DEFINITIONS:
+            self.assertIs(RULE_REGISTRY[definition.rule_id], definition)
+            meta = RULE_CATALOG[definition.rule_id]
+            self.assertEqual(meta["check"], definition.check)
+            self.assertEqual(meta["severity"], definition.severity)
+            self.assertEqual(meta["description"], definition.description)
+
+    def test_rule_ids_unique(self):
+        ids = [definition.rule_id for definition in RULE_DEFINITIONS]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_every_check_group_has_at_least_one_rule(self):
+        from regcheck.validator import CHECK_GROUPS
+
+        check_ids = {group_id for group_id, _title in CHECK_GROUPS}
+        catalog_checks = {meta["check"] for meta in RULE_CATALOG.values()}
+        self.assertEqual(check_ids, catalog_checks)
+
+
+# ==========================================================================
+# 13. Exact decimal policy
+# ==========================================================================
+
+
+class DecimalPolicyTests(RegcheckTestCase):
+    def test_working_decimal_context_precision(self):
+        self.assertEqual(DECIMAL_PRECISION, 50)
+        self.assertEqual(DECIMAL_CONTEXT.prec, 50)
+
+    def test_quantize_decimal_half_up_policy(self):
+        self.assertEqual(quantize_decimal(Decimal("2.345"), 2), Decimal("2.35"))
+        self.assertEqual(quantize_decimal(Decimal("-2.345"), 2), Decimal("-2.35"))
+        self.assertEqual(quantize_decimal(Decimal("2.344"), 2), Decimal("2.34"))
+        with self.assertRaises(ValueError):
+            quantize_decimal(Decimal("1"), -1)
+
+    def test_float_values_convert_through_decimal_string(self):
+        self.assertEqual(_parse_decimal(0.1), Decimal("0.1"))
+        self.assertEqual(_parse_decimal(0.1) + _parse_decimal(0.2), Decimal("0.3"))
+        self.assertEqual(_parse_decimal(True), None)
+        self.assertEqual(_parse_decimal(float("nan")), None)
+        self.assertEqual(_parse_decimal(float("inf")), None)
+
+    def test_large_sum_uses_50_digit_context_exactly(self):
+        big = "100000000000000000000000000000000000000.01"  # 1e38 + 0.01 (41 digits)
+        total = "300000000000000000000000000000000000000.03"
+        config = ValidationConfig(
+            max_notional=Decimal("1e45"),
+            max_abs_net_amount=Decimal("1e45"),
+            reconciliation_tolerance=Decimal("0"),
+        )
+        trades = [
+            trade_row(trade_id="TR-1", notional_amount=big, net_amount="0.00"),
+            trade_row(trade_id="TR-2", notional_amount=big, net_amount="0.00"),
+            trade_row(trade_id="TR-3", notional_amount=big, net_amount="0.00"),
+        ]
+        summary = [
+            summary_row(
+                trade_count="3", total_notional=total, total_net_amount="0.00"
+            )
+        ]
+        result = self.run_pair(trades, summary, config)
+        self.assertEqual(result.status, "PASS")
+        self.assertEqual(result.reconciliation.totals["notional_difference"], "0.00")
+        self.assertEqual(result.reconciliation.totals["ledger_total_notional"], total)
+
+    def test_json_numbers_are_decoded_to_exact_decimals(self):
+        trades_text = json.dumps(
+            [
+                {
+                    "trade_id": "TR-J1",
+                    "trade_date": "2026-01-05",
+                    "portfolio": "RATES-KRW",
+                    "instrument_type": "IRS",
+                    "currency": "KRW",
+                    "notional_amount": "1000000.00",
+                    "net_amount": 0.1,
+                    "counterparty_id": "CP-1",
+                    "status": "ACTIVE",
+                },
+                {
+                    "trade_id": "TR-J2",
+                    "trade_date": "2026-01-06",
+                    "portfolio": "RATES-KRW",
+                    "instrument_type": "IRS",
+                    "currency": "KRW",
+                    "notional_amount": "1000000.00",
+                    "net_amount": 0.2,
+                    "counterparty_id": "CP-2",
+                    "status": "ACTIVE",
+                },
+            ]
+        )
+        summary_text = json.dumps(
+            [
+                {
+                    "portfolio": "RATES-KRW",
+                    "currency": "KRW",
+                    "trade_count": 2,
+                    "total_notional": "2000000.00",
+                    "total_net_amount": "0.30",
+                }
+            ]
+        )
+        trades = self.write_raw("trades.json", trades_text)
+        summary = self.write_raw("summary.json", summary_text)
+        config = ValidationConfig(reconciliation_tolerance=Decimal("0"))
+        result = validate(trades, summary, config)
+        self.assertEqual(result.status, "PASS")
+        self.assertEqual(result.reconciliation.totals["net_difference"], "0.00")
+
+
+# ==========================================================================
+# 14. Report integrity hash and --verify-report
+# ==========================================================================
+
+
+class ReportIntegrityTests(RegcheckTestCase):
+    FIXED_TIME = datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc)
+
+    def test_report_contains_deterministic_sha256(self):
+        result = validate(FAILING_TRADES, FAILING_SUMMARY)
+        first = build_report(result, generated_at=self.FIXED_TIME)
+        second = build_report(result, generated_at=self.FIXED_TIME)
+        self.assertEqual(first[REPORT_HASH_FIELD], second[REPORT_HASH_FIELD])
+        self.assertRegex(first[REPORT_HASH_FIELD], r"^[0-9a-f]{64}$")
+        self.assertEqual(first[REPORT_HASH_FIELD], compute_report_sha256(first))
+        self.assertTrue(verify_report_dict(first).valid)
+
+    def test_markdown_attestation_includes_report_hash(self):
+        result = validate(CLEAN_TRADES, CLEAN_SUMMARY)
+        report = build_report(result, generated_at=self.FIXED_TIME)
+        markdown = render_markdown(report)
+        self.assertIn(report[REPORT_HASH_FIELD], markdown)
+        self.assertIn("report_sha256", markdown)
+        self.assertIn("--verify-report", markdown)
+
+    def test_input_fingerprint_cross_check_statuses(self):
+        result = validate(CLEAN_TRADES, CLEAN_SUMMARY)
+        report = build_report(result, generated_at=self.FIXED_TIME)
+        # Resolve relative sample paths against the project root.
+        verification = verify_report_dict(report, check_inputs=True, base_dir=PROJECT_ROOT)
+        self.assertTrue(verification.valid)
+        self.assertEqual([c.status for c in verification.inputs], ["MATCH", "MATCH"])
+
+    def test_cli_verify_report_round_trip_and_tamper(self):
+        out_dir = self.tmp / "out_verify"
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = cli_main(
+                [
+                    "--trades",
+                    str(CLEAN_TRADES),
+                    "--summary",
+                    str(CLEAN_SUMMARY),
+                    "--out-dir",
+                    str(out_dir),
+                    "--timestamp",
+                    "2026-12-18T12:00:00Z",
+                    "--quiet",
+                ]
+            )
+        self.assertEqual(code, 0)
+        report_path = out_dir / "audit_report.json"
+        verification = verify_report_file(report_path, check_inputs=True)
+        self.assertTrue(verification.valid)
+
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            code = cli_main(["--verify-report", str(report_path)])
+        self.assertEqual(code, 0)
+        self.assertIn("Integrity: VALID", stdout.getvalue())
+
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+        payload["reconciliation"]["totals"]["ledger_total_notional"] = "1.00"
+        report_path.write_text(json.dumps(payload), encoding="utf-8")
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            code = cli_main(["--verify-report", str(report_path)])
+        self.assertEqual(code, 1)
+        self.assertIn("Integrity: INVALID", stdout.getvalue())
+
+    def test_verify_report_missing_trades_without_verify_flag_exits_two(self):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            code = cli_main(["--summary", str(CLEAN_SUMMARY)])
+        self.assertEqual(code, 2)
+        self.assertIn("regcheck: error:", stderr.getvalue())
 
 
 if __name__ == "__main__":

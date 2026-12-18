@@ -1,0 +1,32 @@
+{
+  "python": "3.12.16",
+  "platform": "Linux x86_64",
+  "repeats": 3,
+  "seed": 20261218,
+  "results": [
+    {
+      "rows": 10000,
+      "summary_rows": 9,
+      "repeats": 3,
+      "validate_median_s": 0.14426572299998952,
+      "validate_min_s": 0.14025577000029443,
+      "report_median_s": 0.00026231999981973786,
+      "total_median_s": 0.14450713400037785,
+      "rows_per_second": 69316.53473916827,
+      "peak_traced_mb": 11.524391174316406,
+      "status": "PASS"
+    },
+    {
+      "rows": 100000,
+      "summary_rows": 9,
+      "repeats": 3,
+      "validate_median_s": 1.6013240259999293,
+      "validate_min_s": 1.5655977400001575,
+      "report_median_s": 0.0002881899999920279,
+      "total_median_s": 1.6016758159994424,
+      "rows_per_second": 62448.32299793672,
+      "peak_traced_mb": 117.89501476287842,
+      "status": "PASS"
+    }
+  ]
+}

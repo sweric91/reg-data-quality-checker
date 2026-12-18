@@ -1,12 +1,16 @@
 """Command-line interface for regcheck.
 
 Usage:
-    python3 -m regcheck --trades sample_data/trades.csv \
-        --summary sample_data/summary.csv --out-dir out/
+    python3 -m regcheck --trades sample_data/trades.csv \\
+        --summary sample_data/summary.csv --out-dir out/ [--config profile.json]
+
+    python3 -m regcheck --verify-report out/audit_report.json
 
 Exit codes:
-    0  validation passed (PASS, or PASS_WITH_WARNINGS unless --fail-on-warning)
-    1  validation failed (ERROR-level findings, or warnings with --fail-on-warning)
+    0  validation passed (PASS, or PASS_WITH_WARNINGS unless --fail-on-warning);
+       or --verify-report confirmed the report integrity hash
+    1  validation failed (ERROR-level findings, or warnings with
+       --fail-on-warning); or --verify-report detected a tampered/invalid report
     2  usage or input error (file missing, unreadable, invalid configuration)
 """
 
@@ -14,26 +18,29 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from . import __version__
-from .report import build_report, write_reports
-from .validator import (
-    DEFAULT_ALLOWED_CURRENCIES,
-    InputError,
-    ValidationConfig,
-    validate,
+from .config import load_config_file
+from .models import ConfigError, InputError, ValidationConfig
+from .report import (
+    ReportVerification,
+    build_report,
+    verify_report_file,
+    write_reports,
 )
+from .validator import validate
 
 EXIT_OK = 0
 EXIT_VALIDATION_FAILED = 1
 EXIT_USAGE_ERROR = 2
 
 
-def _decimal_arg(name: str):
+def _decimal_arg(name: str) -> Callable[[str], Decimal]:
     def _convert(text: str) -> Decimal:
         try:
             value = Decimal(text)
@@ -48,7 +55,7 @@ def _decimal_arg(name: str):
     return _convert
 
 
-def _date_arg(name: str):
+def _date_arg(name: str) -> Callable[[str], date]:
     def _convert(text: str) -> date:
         try:
             return date.fromisoformat(text)
@@ -56,6 +63,21 @@ def _date_arg(name: str):
             raise argparse.ArgumentTypeError(
                 f"{name} must be an ISO date (YYYY-MM-DD), got '{text}'"
             ) from None
+
+    return _convert
+
+
+def _non_negative_int_arg(name: str) -> Callable[[str], int]:
+    def _convert(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(
+                f"{name} must be an integer, got '{text}'"
+            ) from None
+        if value < 0:
+            raise argparse.ArgumentTypeError(f"{name} must not be negative")
+        return value
 
     return _convert
 
@@ -75,11 +97,20 @@ def _timestamp_arg(text: str) -> datetime:
     return moment
 
 
-def _currencies_arg(text: str) -> frozenset[str]:
-    items = frozenset(part.strip().upper() for part in text.split(",") if part.strip())
-    if not items:
-        raise argparse.ArgumentTypeError("--allowed-currencies must not be empty")
-    return items
+def _code_list_arg(
+    name: str, *, uppercase: bool = False, allow_empty: bool = False
+) -> Callable[[str], frozenset[str]]:
+    def _convert(text: str) -> frozenset[str]:
+        items: set[str] = set()
+        for part in text.split(","):
+            token = part.strip()
+            if token:
+                items.add(token.upper() if uppercase else token)
+        if not items and not allow_empty:
+            raise argparse.ArgumentTypeError(f"{name} must not be empty")
+        return frozenset(items)
+
+    return _convert
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -87,20 +118,20 @@ def build_parser() -> argparse.ArgumentParser:
         prog="regcheck",
         description=(
             "Validate regulatory reporting datasets (trades ledger and summary "
-            "report) and write an audit-trail report."
+            "report), write an audit-trail report, and verify report integrity."
         ),
     )
     parser.add_argument(
         "--trades",
-        required=True,
+        default=None,
         metavar="PATH",
-        help="Trade-level ledger dataset (CSV or JSON).",
+        help="Trade-level ledger dataset (CSV or JSON). Required unless --verify-report is used.",
     )
     parser.add_argument(
         "--summary",
-        required=True,
+        default=None,
         metavar="PATH",
-        help="Aggregated summary dataset (CSV or JSON).",
+        help="Aggregated summary dataset (CSV or JSON). Required unless --verify-report is used.",
     )
     parser.add_argument(
         "--out-dir",
@@ -108,60 +139,112 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="Directory for audit_report.md and audit_report.json (default: out).",
     )
+    parser.add_argument(
+        "--config",
+        default=None,
+        metavar="PATH",
+        help=(
+            "JSON configuration profile with thresholds, allow-lists and tolerance. "
+            "Omitted keys keep defaults; explicit CLI flags override the profile."
+        ),
+    )
+    parser.add_argument(
+        "--verify-report",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Verify the report_sha256 integrity hash of an existing audit_report.json "
+            "and exit (0 valid, 1 invalid/tampered, 2 unreadable)."
+        ),
+    )
 
     thresholds = parser.add_argument_group("thresholds")
     thresholds.add_argument(
         "--date-from",
         type=_date_arg("--date-from"),
-        default=date(2020, 1, 1),
+        default=None,
         metavar="YYYY-MM-DD",
         help="Earliest allowed trade_date (default: 2020-01-01).",
     )
     thresholds.add_argument(
         "--date-to",
         type=_date_arg("--date-to"),
-        default=date(2030, 12, 31),
+        default=None,
         metavar="YYYY-MM-DD",
         help="Latest allowed trade_date (default: 2030-12-31).",
     )
     thresholds.add_argument(
         "--min-notional",
         type=_decimal_arg("--min-notional"),
-        default=Decimal("0.01"),
+        default=None,
         metavar="DECIMAL",
         help="Minimum allowed notional_amount (default: 0.01).",
     )
     thresholds.add_argument(
         "--max-notional",
         type=_decimal_arg("--max-notional"),
-        default=Decimal("10000000000"),
+        default=None,
         metavar="DECIMAL",
         help="Maximum allowed notional_amount (default: 10000000000).",
     )
     thresholds.add_argument(
         "--max-abs-net",
         type=_decimal_arg("--max-abs-net"),
-        default=Decimal("1000000000"),
+        default=None,
         metavar="DECIMAL",
         help="Maximum allowed absolute net_amount (default: 1000000000).",
     )
     thresholds.add_argument(
         "--tolerance",
         type=_decimal_arg("--tolerance"),
-        default=Decimal("0.01"),
+        default=None,
         metavar="DECIMAL",
         help="Reconciliation tolerance per group and metric (default: 0.01).",
+    )
+    thresholds.add_argument(
+        "--max-decimal-places",
+        type=_non_negative_int_arg("--max-decimal-places"),
+        default=None,
+        metavar="INT",
+        help="Maximum decimal places before AMOUNT_PRECISION warns (default: 2).",
     )
 
     domain = parser.add_argument_group("domain codes")
     domain.add_argument(
         "--allowed-currencies",
-        type=_currencies_arg,
-        default=frozenset(DEFAULT_ALLOWED_CURRENCIES),
+        type=_code_list_arg("--allowed-currencies", uppercase=True),
+        default=None,
         metavar="CSV",
         help=(
             "Comma-separated allowed currency codes "
             "(default: AUD,CAD,CHF,CNY,EUR,GBP,HKD,JPY,KRW,SGD,USD)."
+        ),
+    )
+    domain.add_argument(
+        "--allowed-instruments",
+        type=_code_list_arg("--allowed-instruments"),
+        default=None,
+        metavar="CSV",
+        help=(
+            "Comma-separated allowed instrument types "
+            "(default: BOND,CDS,EQUITY_SWAP,FX_FORWARD,FX_SWAP,IRS)."
+        ),
+    )
+    domain.add_argument(
+        "--allowed-statuses",
+        type=_code_list_arg("--allowed-statuses"),
+        default=None,
+        metavar="CSV",
+        help="Comma-separated allowed trade statuses (default: ACTIVE,MATURED,CANCELLED).",
+    )
+    domain.add_argument(
+        "--excluded-statuses",
+        type=_code_list_arg("--excluded-statuses", allow_empty=True),
+        default=None,
+        metavar="CSV",
+        help=(
+            "Comma-separated statuses excluded from reconciliation aggregation "
+            "(default: CANCELLED; pass an empty string for none)."
         ),
     )
 
@@ -193,8 +276,40 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_config(args: argparse.Namespace) -> ValidationConfig:
+    """Resolve effective configuration: defaults < --config profile < CLI flags."""
+
+    base = load_config_file(args.config) if args.config else ValidationConfig()
+    overrides: dict[str, Any] = {}
+    if args.date_from is not None:
+        overrides["date_from"] = args.date_from
+    if args.date_to is not None:
+        overrides["date_to"] = args.date_to
+    if args.min_notional is not None:
+        overrides["min_notional"] = args.min_notional
+    if args.max_notional is not None:
+        overrides["max_notional"] = args.max_notional
+    if args.max_abs_net is not None:
+        overrides["max_abs_net_amount"] = args.max_abs_net
+    if args.allowed_currencies is not None:
+        overrides["allowed_currencies"] = args.allowed_currencies
+    if args.allowed_instruments is not None:
+        overrides["allowed_instruments"] = args.allowed_instruments
+    if args.allowed_statuses is not None:
+        overrides["allowed_statuses"] = args.allowed_statuses
+    if args.excluded_statuses is not None:
+        overrides["excluded_statuses"] = args.excluded_statuses
+    if args.tolerance is not None:
+        overrides["reconciliation_tolerance"] = args.tolerance
+    if args.max_decimal_places is not None:
+        overrides["max_decimal_places"] = args.max_decimal_places
+    if not overrides:
+        return base
+    return replace(base, **overrides)
+
+
 def _print_summary(
-    report: dict, paths: dict[str, Path], printed_limit: int = 10
+    report: dict[str, Any], paths: dict[str, Path], printed_limit: int = 10
 ) -> None:
     counts = report["counts"]
     print(
@@ -255,23 +370,71 @@ def _print_summary(
     print("\nReports")
     print(f"  {paths['markdown'].as_posix()}")
     print(f"  {paths['json'].as_posix()}")
+    print(f"  report_sha256: {report['report_sha256']}")
+
+
+def _print_verification(verification: ReportVerification) -> None:
+    print(f"regcheck {__version__} - report integrity verification")
+    print(f"Report: {verification.path}")
+    if verification.tool:
+        print(
+            f"Tool: {verification.tool} "
+            f"(report schema v{verification.schema_version or '?'})"
+        )
+    if verification.overall_status:
+        print(f"Reported overall status: {verification.overall_status}")
+    print(
+        f"Stored report_sha256:   "
+        f"{verification.stored_sha256 or '<missing>'}"
+    )
+    print(
+        f"Computed report_sha256: "
+        f"{verification.computed_sha256 or '<unavailable>'}"
+    )
+    if verification.valid:
+        print(
+            "Integrity: VALID - report payload matches its SHA-256 integrity hash"
+        )
+    else:
+        print(f"Integrity: INVALID - {verification.reason}")
+
+    if verification.inputs:
+        print(
+            "\nInput fingerprint cross-check "
+            "(informational; does not change report_sha256 validity):"
+        )
+        for check in verification.inputs:
+            print(
+                f"  {check.dataset:<8} {check.status:<8} "
+                f"sha256={check.expected_sha256[:16]}... path={check.path}"
+            )
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    try:
-        config = ValidationConfig(
-            date_from=args.date_from,
-            date_to=args.date_to,
-            min_notional=args.min_notional,
-            max_notional=args.max_notional,
-            max_abs_net_amount=args.max_abs_net,
-            allowed_currencies=args.allowed_currencies,
-            reconciliation_tolerance=args.tolerance,
+    if args.verify_report is not None:
+        try:
+            verification = verify_report_file(args.verify_report, check_inputs=True)
+        except InputError as exc:
+            print(f"regcheck: error: {exc}", file=sys.stderr)
+            return EXIT_USAGE_ERROR
+        if not args.quiet:
+            _print_verification(verification)
+        return EXIT_OK if verification.valid else EXIT_VALIDATION_FAILED
+
+    if args.trades is None or args.summary is None:
+        print(
+            "regcheck: error: --trades and --summary are required "
+            "unless --verify-report is used",
+            file=sys.stderr,
         )
-    except ValueError as exc:
+        return EXIT_USAGE_ERROR
+
+    try:
+        config = _resolve_config(args)
+    except (ConfigError, ValueError) as exc:
         print(f"regcheck: error: invalid configuration: {exc}", file=sys.stderr)
         return EXIT_USAGE_ERROR
 

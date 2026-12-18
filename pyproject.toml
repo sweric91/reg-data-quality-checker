@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reg-data-quality-checker"
-version = "1.0.0"
+version = "1.1.0"
 description = "Lightweight Python validation & audit-trail toolkit for regulatory reporting datasets (schema, threshold, reconciliation, and audit report)."
 readme = "README.md"
 requires-python = ">=3.9"

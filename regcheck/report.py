@@ -1,25 +1,44 @@
-"""Audit-trail report generation (Markdown + JSON).
+"""Audit-trail report generation (Markdown + JSON) and integrity verification.
 
 The report is the evidentiary output of regcheck: it records *what* was
 checked, *which exact input bytes* were checked (SHA-256 fingerprints),
 *when* the check ran, and *which rows* failed. Re-running the tool on
 identical inputs with identical parameters reproduces the same findings.
+
+Integrity hash
+--------------
+``audit_report.json`` carries a top-level ``report_sha256`` field: the
+SHA-256 digest of the canonical JSON serialization of the whole report
+payload *excluding* ``report_sha256`` itself (keys sorted, compact
+``\",\"``/``\":\"`` separators, UTF-8, no ASCII escaping). The payload
+includes the input file SHA-256 fingerprints in ``inputs[]``, so any
+modification to a finding, status, parameter, input fingerprint or the
+stored digest is detected by :func:`verify_report_dict` /
+:func:`verify_report_file` (CLI: ``python3 -m regcheck --verify-report``).
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from . import __version__
+from .models import InputError
 from .validator import CHECK_GROUPS, RULE_CATALOG, ValidationResult
 
-REPORT_SCHEMA_VERSION = "1.0"
+REPORT_SCHEMA_VERSION = "1.1"
 TOOL_NAME = "regcheck"
 JSON_FILENAME = "audit_report.json"
 MARKDOWN_FILENAME = "audit_report.md"
+REPORT_HASH_FIELD = "report_sha256"
+INTEGRITY_ALGORITHM = "SHA-256"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _iso_utc(moment: datetime) -> str:
@@ -102,7 +121,226 @@ def build_report(
         "error_rows": error_rows,
         "reconciliation": reconciliation,
     }
+    report[REPORT_HASH_FIELD] = compute_report_sha256(report)
     return report
+
+
+# --------------------------------------------------------------------------
+# Integrity hash & verification
+# --------------------------------------------------------------------------
+
+
+def canonical_payload(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the report payload that is covered by ``report_sha256``."""
+
+    return {key: value for key, value in report.items() if key != REPORT_HASH_FIELD}
+
+
+def canonical_json(payload: Any) -> str:
+    """Deterministic canonical JSON: sorted keys, compact separators, UTF-8."""
+
+    return json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+
+
+def compute_report_sha256(report: Mapping[str, Any]) -> str:
+    """Compute the deterministic SHA-256 integrity hash of a report payload."""
+
+    canonical = canonical_json(canonical_payload(report))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class InputFingerprintCheck:
+    """Informational cross-check of an input file recorded in a report."""
+
+    dataset: str
+    path: str
+    status: str  # MATCH | MISMATCH | MISSING | UNREADABLE
+    expected_sha256: str
+    actual_sha256: Optional[str]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "dataset": self.dataset,
+            "path": self.path,
+            "status": self.status,
+            "expected_sha256": self.expected_sha256,
+            "actual_sha256": self.actual_sha256,
+        }
+
+
+@dataclass(frozen=True)
+class ReportVerification:
+    """Result of verifying an audit report's integrity hash."""
+
+    path: str
+    valid: bool
+    stored_sha256: Optional[str]
+    computed_sha256: str
+    reason: str
+    schema_version: Optional[str] = None
+    tool: Optional[str] = None
+    overall_status: Optional[str] = None
+    inputs: tuple[InputFingerprintCheck, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "valid": self.valid,
+            "stored_sha256": self.stored_sha256,
+            "computed_sha256": self.computed_sha256,
+            "reason": self.reason,
+            "schema_version": self.schema_version,
+            "tool": self.tool,
+            "overall_status": self.overall_status,
+            "inputs": [check.to_dict() for check in self.inputs],
+        }
+
+
+def _hash_file_bytes(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _check_input_fingerprint(
+    item: Mapping[str, Any], base_dir: Optional[Path]
+) -> Optional[InputFingerprintCheck]:
+    dataset = item.get("dataset")
+    recorded_path = item.get("path")
+    expected = item.get("sha256")
+    if (
+        not isinstance(dataset, str)
+        or not isinstance(recorded_path, str)
+        or not isinstance(expected, str)
+    ):
+        return None
+    candidate = Path(recorded_path)
+    if not candidate.is_absolute() and base_dir is not None:
+        candidate = base_dir / candidate
+    if not candidate.is_file():
+        return InputFingerprintCheck(dataset, recorded_path, "MISSING", expected, None)
+    try:
+        actual = _hash_file_bytes(candidate)
+    except OSError:
+        return InputFingerprintCheck(
+            dataset, recorded_path, "UNREADABLE", expected, None
+        )
+    status = "MATCH" if hmac.compare_digest(actual, expected) else "MISMATCH"
+    return InputFingerprintCheck(dataset, recorded_path, status, expected, actual)
+
+
+def verify_report_dict(
+    report: Mapping[str, Any],
+    *,
+    path: str = "<memory>",
+    check_inputs: bool = False,
+    base_dir: Optional[Path] = None,
+) -> ReportVerification:
+    """Verify the ``report_sha256`` integrity hash of an in-memory report."""
+
+    stored_raw = report.get(REPORT_HASH_FIELD)
+    stored = stored_raw if isinstance(stored_raw, str) else None
+
+    schema_version = report.get("report_schema_version")
+    schema_version = schema_version if isinstance(schema_version, str) else None
+    tool: Optional[str] = None
+    tool_block = report.get("tool")
+    if isinstance(tool_block, Mapping):
+        name = tool_block.get("name")
+        version = tool_block.get("version")
+        if isinstance(name, str) and isinstance(version, str):
+            tool = f"{name} {version}"
+    overall_status = report.get("overall_status")
+    overall_status = overall_status if isinstance(overall_status, str) else None
+
+    input_checks: list[InputFingerprintCheck] = []
+    if check_inputs:
+        raw_inputs = report.get("inputs")
+        if isinstance(raw_inputs, list):
+            for item in raw_inputs:
+                if not isinstance(item, Mapping):
+                    continue
+                checked = _check_input_fingerprint(item, base_dir)
+                if checked is not None:
+                    input_checks.append(checked)
+
+    try:
+        computed = compute_report_sha256(report)
+    except (TypeError, ValueError) as exc:
+        return ReportVerification(
+            path=path,
+            valid=False,
+            stored_sha256=stored,
+            computed_sha256="",
+            reason=f"report payload is not canonically serializable: {exc}",
+            schema_version=schema_version,
+            tool=tool,
+            overall_status=overall_status,
+            inputs=tuple(input_checks),
+        )
+
+    if stored is None:
+        valid = False
+        reason = f"'{REPORT_HASH_FIELD}' is missing from the report"
+    elif not _SHA256_RE.match(stored):
+        valid = False
+        reason = f"'{REPORT_HASH_FIELD}' is not a 64-character lowercase hex digest"
+    elif not hmac.compare_digest(stored, computed):
+        valid = False
+        reason = (
+            "report payload digest does not match report_sha256 "
+            "(report was modified or corrupted)"
+        )
+    else:
+        valid = True
+        reason = "report payload matches report_sha256"
+
+    return ReportVerification(
+        path=path,
+        valid=valid,
+        stored_sha256=stored,
+        computed_sha256=computed,
+        reason=reason,
+        schema_version=schema_version,
+        tool=tool,
+        overall_status=overall_status,
+        inputs=tuple(input_checks),
+    )
+
+
+def verify_report_file(
+    path: str | Path, *, check_inputs: bool = False
+) -> ReportVerification:
+    """Load ``audit_report.json`` from disk and verify its integrity hash."""
+
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise InputError(f"report file not found: {file_path}")
+    try:
+        text = file_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InputError(f"cannot read report file {file_path}: {exc}") from exc
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise InputError(f"report file is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise InputError("report JSON must be an object")
+    return verify_report_dict(
+        payload,
+        path=file_path.as_posix(),
+        check_inputs=check_inputs,
+        base_dir=Path.cwd(),
+    )
 
 
 # --------------------------------------------------------------------------
@@ -330,6 +568,20 @@ def render_markdown(report: dict[str, Any]) -> str:
         "identical SHA-256 fingerprints reproduces the same findings; only the "
         "generation timestamp differs."
     )
+    add("")
+    add(f"- **Integrity hash (`report_sha256`):** `{report[REPORT_HASH_FIELD]}`")
+    add(
+        "- **Integrity algorithm:** SHA-256 over the canonical JSON representation "
+        "of this report (object keys sorted, compact separators, UTF-8, no ASCII "
+        "escaping), excluding the `report_sha256` field itself. The input file "
+        "fingerprints in Section 1 are part of the hashed payload."
+    )
+    add("")
+    add("Verify integrity with:")
+    add("")
+    add("```bash")
+    add("python3 -m regcheck --verify-report <path/to/audit_report.json>")
+    add("```")
     add("")
 
     return "\n".join(lines)
