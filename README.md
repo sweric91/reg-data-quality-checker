@@ -107,7 +107,7 @@ reg-data-quality-checker/
 ├── tests/
 │   └── test_validator.py  79 unittest cases (unit + report + CLI)
 ├── .github/workflows/
-│   └── ci.yml             GitHub Actions: tests + sample runs on Python 3.9-3.12
+│   └── ci.yml             GitHub Actions: tests + sample runs on Python 3.10-3.12
 ├── pyproject.toml
 ├── LICENSE
 └── README.md
@@ -117,7 +117,7 @@ reg-data-quality-checker/
 
 ## Quick start
 
-Requirements: Python 3.9 or newer. Nothing to install.
+Requirements: Python 3.9 or newer (CI verifies 3.10, 3.11, and 3.12). Nothing to install.
 
 ```bash
 git clone https://github.com/sweric91/reg-data-quality-checker.git
@@ -404,14 +404,15 @@ Both datasets are entirely fictional and were generated for this repository.
 `.github/workflows/ci.yml` runs on every push to `main`, pull request, and manual
 dispatch:
 
-- Matrix: Python `3.9`, `3.10`, `3.11`, `3.12` on `ubuntu-latest`.
+- Matrix: Python `3.10`, `3.11`, `3.12` on `ubuntu-latest`.
 - `python -m unittest discover -s tests -v` must pass.
 - The clean sample must exit `0`; the failing sample must exit `1` (asserted by the
   workflow).
 - Both audit report sets are uploaded as workflow artifacts.
 
-Known limitations of CI coverage: outcomes are verified on Linux only, and Python 3.13+
-is not yet in the matrix (the code uses only standard-library features available in 3.9+).
+Known limitations of CI coverage: outcomes are verified on Linux only. The package targets
+Python 3.9+, but the matrix starts at 3.10 because GitHub's hosted `ubuntu-latest` runner no
+longer ships a Python 3.9 build; Python 3.13+ is not yet in the matrix either.
 
 ---
 
