@@ -5,7 +5,7 @@ data model, exact-decimal semantics, rule engine, state transitions,
 reconciliation conservation invariants, time/space complexity, the report
 integrity protocol, and the benchmark evidence.
 
-Version: `regcheck 1.1.0` · report schema `v1.1` · Python `>=3.9` (stdlib only).
+Version: `regcheck 1.2.0` · report schema `v1.1` · Python `>=3.9` (stdlib only).
 
 ---
 

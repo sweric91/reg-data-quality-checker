@@ -1,0 +1,13 @@
+{
+  "date_from": "2026-01-01",
+  "date_to": "2026-12-31",
+  "min_notional": "0.01",
+  "max_notional": "10000000000.00",
+  "max_abs_net_amount": "1000000000.00",
+  "allowed_currencies": ["AUD", "CAD", "CHF", "CNY", "EUR", "GBP", "HKD", "JPY", "KRW", "SGD", "USD"],
+  "allowed_instruments": ["BOND", "CDS", "EQUITY_SWAP", "FX_FORWARD", "FX_SWAP", "IRS"],
+  "allowed_statuses": ["ACTIVE", "MATURED", "CANCELLED"],
+  "excluded_statuses": ["CANCELLED"],
+  "reconciliation_tolerance": "0.00",
+  "max_decimal_places": 2
+}

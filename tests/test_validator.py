@@ -900,7 +900,7 @@ class ReportTests(RegcheckTestCase):
 
         self.assertEqual(report["generated_at_utc"], "2026-12-18T12:00:00Z")
         self.assertEqual(report["overall_status"], "FAIL")
-        self.assertEqual(report["tool"], {"name": "regcheck", "version": "1.1.0"})
+        self.assertEqual(report["tool"], {"name": "regcheck", "version": "1.2.0"})
         self.assertEqual(report["report_schema_version"], "1.1")
         self.assertEqual(report["counts"]["errors"], 16)
         self.assertEqual(report["counts"]["warnings"], 1)
@@ -1232,7 +1232,7 @@ class CliTests(RegcheckTestCase):
         with self.assertRaises(SystemExit) as ctx, redirect_stdout(stdout):
             cli_main(["--version"])
         self.assertEqual(ctx.exception.code, 0)
-        self.assertIn("regcheck 1.1.0", stdout.getvalue())
+        self.assertIn("regcheck 1.2.0", stdout.getvalue())
 
     def test_module_entry_point_runs_as_subprocess(self):
         out_dir = self.tmp / "out_subprocess"
@@ -1479,6 +1479,211 @@ class ConfigProfileTests(RegcheckTestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("unknown configuration key", stderr)
+
+
+# ==========================================================================
+# 11b. Shipped regulatory configuration profiles (configs/*.json)
+# ==========================================================================
+
+
+CONFIG_DIR = PROJECT_ROOT / "configs"
+REGULATORY_PROFILES = (
+    "otc_trade_reporting.json",
+    "ifrs9_ledger_recon.json",
+    "internal_control_sox.json",
+)
+
+
+class RegulatoryProfileTests(RegcheckTestCase):
+    """The three shipped regulatory profiles load, enforce and run via --config."""
+
+    def invoke(self, argv):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = cli_main(argv)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def profile_path(self, name):
+        return CONFIG_DIR / name
+
+    def test_shipped_profile_set_is_exactly_the_three_regulatory_profiles(self):
+        shipped = sorted(path.name for path in CONFIG_DIR.glob("*.json"))
+        self.assertEqual(shipped, sorted(REGULATORY_PROFILES))
+
+    def test_every_profile_loads_into_validation_config_without_error(self):
+        for name in REGULATORY_PROFILES:
+            with self.subTest(profile=name):
+                path = self.profile_path(name)
+                config = load_config_file(path)
+                self.assertIsInstance(config, ValidationConfig)
+                self.assertEqual(ValidationConfig.from_dict(config.to_dict()), config)
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(parse_config_text(text), config)
+                # A full explicit profile: every schema key present and nothing else.
+                payload = json.loads(text)
+                self.assertEqual(set(payload), set(ValidationConfig().to_dict()))
+
+    def test_otc_reporting_profile_is_strict_on_domains_and_scale(self):
+        config = load_config_file(self.profile_path("otc_trade_reporting.json"))
+        defaults = ValidationConfig()
+        self.assertEqual(config.max_decimal_places, 2)
+        self.assertEqual(config.reconciliation_tolerance, Decimal("0.01"))
+        self.assertTrue(config.allowed_currencies < defaults.allowed_currencies)
+        self.assertNotIn("CNY", config.allowed_currencies)
+        self.assertNotIn("HKD", config.allowed_currencies)
+        self.assertEqual(
+            config.allowed_instruments,
+            frozenset({"CDS", "FX_FORWARD", "FX_SWAP", "IRS"}),
+        )
+        self.assertNotIn("BOND", config.allowed_instruments)
+        self.assertEqual(config.min_notional, Decimal("100000.00"))
+        self.assertEqual(config.max_notional, Decimal("10000000000.00"))
+
+    def test_ifrs9_profile_requires_zero_tolerance_tie_out(self):
+        config = load_config_file(self.profile_path("ifrs9_ledger_recon.json"))
+        self.assertEqual(config.reconciliation_tolerance, Decimal("0.00"))
+        self.assertEqual(config.max_decimal_places, 2)
+        self.assertEqual(config.allowed_currencies, ValidationConfig().allowed_currencies)
+        self.assertEqual(config.allowed_instruments, ValidationConfig().allowed_instruments)
+
+    def test_sox_profile_tightens_thresholds_and_tolerance(self):
+        config = load_config_file(self.profile_path("internal_control_sox.json"))
+        defaults = ValidationConfig()
+        self.assertEqual(config.reconciliation_tolerance, Decimal("0.00"))
+        self.assertLess(config.max_notional, defaults.max_notional)
+        self.assertLess(config.max_abs_net_amount, defaults.max_abs_net_amount)
+        self.assertGreater(config.min_notional, defaults.min_notional)
+        self.assertEqual(config.max_decimal_places, 2)
+
+    def test_every_profile_runs_via_cli_on_clean_and_failing_samples(self):
+        for name in REGULATORY_PROFILES:
+            with self.subTest(profile=name):
+                config_path = self.profile_path(name)
+                clean_out = self.tmp / f"out_{name}_clean"
+                code, stdout, stderr = self.invoke(
+                    [
+                        "--trades",
+                        str(CLEAN_TRADES),
+                        "--summary",
+                        str(CLEAN_SUMMARY),
+                        "--config",
+                        str(config_path),
+                        "--out-dir",
+                        str(clean_out),
+                        "--timestamp",
+                        "2026-01-02T03:04:05Z",
+                        "--quiet",
+                    ]
+                )
+                self.assertEqual(code, 0, stderr + stdout)
+                report = json.loads(
+                    (clean_out / "audit_report.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(report["overall_status"], "PASS")
+                self.assertEqual(
+                    report["parameters"], load_config_file(config_path).to_dict()
+                )
+                verify_code, verify_out, _verify_err = self.invoke(
+                    ["--verify-report", str(clean_out / "audit_report.json")]
+                )
+                self.assertEqual(verify_code, 0)
+                self.assertIn("Integrity: VALID", verify_out)
+
+                failing_out = self.tmp / f"out_{name}_failing"
+                code, _stdout, _stderr = self.invoke(
+                    [
+                        "--trades",
+                        str(FAILING_TRADES),
+                        "--summary",
+                        str(FAILING_SUMMARY),
+                        "--config",
+                        str(config_path),
+                        "--out-dir",
+                        str(failing_out),
+                        "--quiet",
+                    ]
+                )
+                self.assertEqual(code, 1)
+                failing_report = json.loads(
+                    (failing_out / "audit_report.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(failing_report["overall_status"], "FAIL")
+
+    def test_ifrs9_zero_tolerance_flags_one_cent_break_that_default_tolerance_accepts(self):
+        trades = [trade_row(notional_amount="1000000.00", net_amount="100.00")]
+        summary = [summary_row(total_notional="1000000.01", total_net_amount="100.00")]
+        default_result = self.run_pair(trades, summary)
+        # Difference 0.01 is equal to the default tolerance and passes.
+        self.assertEqual(default_result.status, "PASS")
+        profile = load_config_file(self.profile_path("ifrs9_ledger_recon.json"))
+        strict_result = self.run_pair(trades, summary, profile)
+        self.assertEqual(strict_result.status, "FAIL")
+        findings = self.findings_for(strict_result, "RECON_NOTIONAL_MISMATCH")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("tolerance 0.00", findings[0].message)
+
+    def test_otc_profile_rejects_instrument_and_currency_outside_its_allow_list(self):
+        profile = load_config_file(self.profile_path("otc_trade_reporting.json"))
+        bond_trade = trade_row(
+            instrument_type="BOND",
+            currency="USD",
+            notional_amount="1000000.00",
+            net_amount="10.00",
+        )
+        bond_summary = summary_row(
+            currency="USD", total_notional="1000000.00", total_net_amount="10.00"
+        )
+        self.assertEqual(self.run_pair([bond_trade], [bond_summary]).status, "PASS")
+        result = self.run_pair([bond_trade], [bond_summary], profile)
+        self.assertEqual(result.status, "FAIL")
+        self.assertEqual(len(self.findings_for(result, "INSTRUMENT_INVALID")), 1)
+
+        cny_trade = trade_row(
+            currency="CNY",
+            instrument_type="IRS",
+            notional_amount="1000000.00",
+            net_amount="10.00",
+        )
+        cny_summary = summary_row(
+            currency="CNY", total_notional="1000000.00", total_net_amount="10.00"
+        )
+        self.assertEqual(self.run_pair([cny_trade], [cny_summary]).status, "PASS")
+        result = self.run_pair([cny_trade], [cny_summary], profile)
+        self.assertEqual(result.status, "FAIL")
+        currency_findings = self.findings_for(result, "CURRENCY_INVALID")
+        self.assertEqual(
+            {finding.dataset for finding in currency_findings},
+            {"trades", "summary"},
+        )
+
+    def test_sox_profile_flags_amounts_above_its_tightened_caps(self):
+        profile = load_config_file(self.profile_path("internal_control_sox.json"))
+        big_notional_trade = trade_row(
+            notional_amount="8500000000.00", net_amount="100.00"
+        )
+        big_notional_summary = summary_row(
+            total_notional="8500000000.00", total_net_amount="100.00"
+        )
+        self.assertEqual(
+            self.run_pair([big_notional_trade], [big_notional_summary]).status, "PASS"
+        )
+        result = self.run_pair([big_notional_trade], [big_notional_summary], profile)
+        self.assertEqual(result.status, "FAIL")
+        self.assertEqual(len(self.findings_for(result, "AMOUNT_THRESHOLD_EXCEEDED")), 1)
+
+        big_net_trade = trade_row(
+            notional_amount="1000000.00", net_amount="26000000.00"
+        )
+        big_net_summary = summary_row(
+            total_notional="1000000.00", total_net_amount="26000000.00"
+        )
+        self.assertEqual(self.run_pair([big_net_trade], [big_net_summary]).status, "PASS")
+        result = self.run_pair([big_net_trade], [big_net_summary], profile)
+        self.assertEqual(result.status, "FAIL")
+        self.assertEqual(
+            len(self.findings_for(result, "NET_AMOUNT_THRESHOLD_EXCEEDED")), 1
+        )
 
 
 # ==========================================================================

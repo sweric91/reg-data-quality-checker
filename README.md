@@ -9,6 +9,44 @@ Pure Python 3 standard library. No third-party dependencies.
 
 ---
 
+## Why This Matters for Financial IT & TPM
+
+Regulatory reporting is a control problem before it is a data problem. For an
+Application Manager / TPM the questions that decide whether a submission is defensible
+are operational: *did the control run before the deadline, were the inputs pinned to
+fingerprints, was a break blocked or waived, by whom, and with what evidence?*
+
+This repository is a compact, working answer to those questions:
+
+- **Detective control design** — a declarative catalog of 23 rules across schema, type,
+  domain, threshold, uniqueness and ledger-to-summary reconciliation, with explicit
+  `ERROR` vs `WARNING` severities that map to *block submission* vs *correct by T+1*.
+- **Reconciliation ownership** — group-level tie-outs per `(portfolio, currency)` with a
+  declared tolerance, including a `0.00` zero-tolerance IFRS 9 profile, on exact
+  `Decimal(prec=50)` arithmetic so a break is real and never floating-point noise.
+- **Control governance** — effective-dated JSON profiles for OTC trade reporting,
+  IFRS 9 ledger reconciliation and SOX/ICOFR audit evidence; profile changes go through
+  version control and the effective `parameters` are recorded in every report.
+- **Audit evidence** — deterministic reports with input SHA-256 fingerprints and a
+  canonical `report_sha256` verifiable with one command, with its limits stated plainly
+  (tamper-evident, not a signature).
+- **Operating model** — a TPM runbook for the T+0/T+1 batch gate, escalation, vendor
+  feed incidents and evidence retention, plus three ADRs that record *why* the
+  architecture is what it is.
+
+| Regulatory profile (`configs/`) | Control it evidences | Defining setting |
+| --- | --- | --- |
+| [`otc_trade_reporting.json`](configs/otc_trade_reporting.json) | OTC derivatives trade reporting (CFTC/EMIR-style) | strict currency/instrument allow-lists, notional range, 2-decimal scale |
+| [`ifrs9_ledger_recon.json`](configs/ifrs9_ledger_recon.json) | IFRS 9 ledger-to-subledger reconciliation | `reconciliation_tolerance: "0.00"` (exact tie-out) |
+| [`internal_control_sox.json`](configs/internal_control_sox.json) | SOX/ICOFR internal-control audit evidence | tightened notional/net caps, `0.00` tolerance, 2-decimal scale |
+
+Deep dives: [`docs/ADR.md`](docs/ADR.md) (design decisions) ·
+[`docs/TPM_RUNBOOK.md`](docs/TPM_RUNBOOK.md) (operational gate runbook) ·
+[`configs/`](configs/) (regulatory profiles) ·
+[`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) (formal specification).
+
+---
+
 ## Why this exists
 
 Regulatory reporting runs on control evidence. OTC derivative trade reporting, financial
@@ -45,7 +83,9 @@ recurring and expensive:
   so the same check can run in CI pipelines and pre-submission gates.
 
 Formal specification (data model, invariants, state machine, complexity, integrity protocol):
-[`docs/SPECIFICATION.md`](docs/SPECIFICATION.md).
+[`docs/SPECIFICATION.md`](docs/SPECIFICATION.md). Architecture decisions (ADRs):
+[`docs/ADR.md`](docs/ADR.md). Operational gate runbook:
+[`docs/TPM_RUNBOOK.md`](docs/TPM_RUNBOOK.md).
 
 > All data in `sample_data/` is synthetic and fictional. This repository is a self-contained
 > portfolio sample, not a production regulatory engine (see [Limitations](#limitations)).
@@ -125,8 +165,14 @@ reg-data-quality-checker/
 │   ├── validator.py       dataset loading, rule orchestration, reconciliation
 │   ├── report.py          audit report builder (Markdown + JSON) + integrity verify
 │   └── cli.py             argparse CLI and exit-code handling
+├── configs/
+│   ├── otc_trade_reporting.json   OTC derivatives trade reporting profile (strict domains)
+│   ├── ifrs9_ledger_recon.json    IFRS 9 ledger-to-subledger recon (0.00 tolerance)
+│   └── internal_control_sox.json  SOX/ICOFR audit evidence profile (tightened caps)
 ├── docs/
-│   └── SPECIFICATION.md   formal spec: invariants, state machine, complexity, hash
+│   ├── SPECIFICATION.md   formal spec: invariants, state machine, complexity, hash
+│   ├── ADR.md             architecture decision records (Decimal, stdlib, integrity)
+│   └── TPM_RUNBOOK.md     T+0/T+1 batch gate, ERROR/WARNING triage, vendor incidents, evidence
 ├── benchmarks/
 │   ├── bench.py           synthetic 10k/100k-row throughput & scaling benchmark
 │   └── results.json       recorded benchmark results (Python 3.12, Linux x86_64)
@@ -169,11 +215,11 @@ python3 -m regcheck \
   --summary sample_data/failing/summary.csv \
   --out-dir out/failing
 
-# 3) With an external JSON configuration profile
+# 3) With a shipped regulatory configuration profile (or any JSON profile)
 python3 -m regcheck \
   --trades sample_data/trades.csv \
   --summary sample_data/summary.csv \
-  --config profile.json \
+  --config configs/otc_trade_reporting.json \
   --out-dir out/clean
 
 # 4) Verify the integrity hash of a generated report (exit 0 valid / 1 tampered)
@@ -323,6 +369,28 @@ Decimal values may be JSON strings or numbers (numbers are decoded directly to
 inconsistent ranges are rejected with exit code `2`. The effective configuration is
 recorded in the report's `parameters` block.
 
+### Shipped regulatory profiles (`configs/`)
+
+Three ready-to-use profiles come with the repository. Each is a complete profile
+(all 11 schema keys) validated by the unit tests against `ValidationConfig`, and each
+passes the clean sample and blocks the failing sample:
+
+| Profile | Control purpose | Key parameters |
+| --- | --- | --- |
+| [`configs/otc_trade_reporting.json`](configs/otc_trade_reporting.json) | OTC derivatives trade reporting (CFTC/EMIR-style): strict currency and instrument allow-lists, notional range, 2-decimal scale | Currencies `AUD CAD CHF EUR GBP JPY KRW SGD USD`; instruments `CDS FX_FORWARD FX_SWAP IRS`; notional `100,000.00 – 10,000,000,000.00`; `max_abs_net_amount 50,000,000.00`; tolerance `0.01`; `max_decimal_places 2` |
+| [`configs/ifrs9_ledger_recon.json`](configs/ifrs9_ledger_recon.json) | IFRS 9 ledger-to-subledger reconciliation: exact, **zero-tolerance** tie-out | `reconciliation_tolerance "0.00"`; default currency and instrument allow-lists; notional `0.01 – 10,000,000,000.00`; `max_decimal_places 2` |
+| [`configs/internal_control_sox.json`](configs/internal_control_sox.json) | SOX/ICOFR internal-control audit evidence: tightened thresholds and exact tie-out | notional `10,000.00 – 8,000,000,000.00`; `max_abs_net_amount 25,000,000.00`; tolerance `0.00`; `max_decimal_places 2` |
+
+```bash
+python3 -m regcheck --trades trades.csv --summary summary.csv \
+  --config configs/ifrs9_ledger_recon.json --out-dir out/ifrs9
+```
+
+Thresholds are applied to the amount as reported (no currency conversion), so calibrate
+them per reporting currency and portfolio. Changing a profile is a versioned change
+(PR + control-owner approval); the TPM gate procedure is in
+[`docs/TPM_RUNBOOK.md`](docs/TPM_RUNBOOK.md).
+
 ---
 
 ## Report integrity (`report_sha256` & `--verify-report`)
@@ -340,12 +408,12 @@ python3 -m regcheck --verify-report out/clean/audit_report.json
 ```
 
 ```text
-regcheck 1.1.0 - report integrity verification
+regcheck 1.2.0 - report integrity verification
 Report: out/clean/audit_report.json
-Tool: regcheck 1.1.0 (report schema v1.1)
+Tool: regcheck 1.2.0 (report schema v1.1)
 Reported overall status: PASS
-Stored report_sha256:   4bf3cb34e18c7eae86ef24e98e6a7af43545089650c39ed46440d9d0c8910e15
-Computed report_sha256: 4bf3cb34e18c7eae86ef24e98e6a7af43545089650c39ed46440d9d0c8910e15
+Stored report_sha256:   d6bf4506e600d4b381081c58cab659ff3e131483b024d6b415c7866304c28097
+Computed report_sha256: d6bf4506e600d4b381081c58cab659ff3e131483b024d6b415c7866304c28097
 Integrity: VALID - report payload matches its SHA-256 integrity hash
 
 Input fingerprint cross-check (informational; does not change report_sha256 validity):
@@ -397,7 +465,7 @@ rule may emit an undeclared id. Adding a rule means declaring it in
 Console output for the clean sample:
 
 ```text
-regcheck 1.1.0 - regulatory reporting data quality check
+regcheck 1.2.0 - regulatory reporting data quality check
 Overall status: PASS (errors: 0, warnings: 0)
 
 Inputs
@@ -408,7 +476,7 @@ Inputs
 Reports
   out/clean/audit_report.md
   out/clean/audit_report.json
-  report_sha256: 4bf3cb34e18c7eae86ef24e98e6a7af43545089650c39ed46440d9d0c8910e15
+  report_sha256: d6bf4506e600d4b381081c58cab659ff3e131483b024d6b415c7866304c28097
 ```
 
 Excerpt from `audit_report.md` for the failing sample:
@@ -418,7 +486,7 @@ Excerpt from `audit_report.md` for the failing sample:
 
 - **Overall status:** `FAIL`
 - **Generated (UTC):** `2026-12-18T12:43:33Z`
-- **Tool:** `regcheck 1.1.0` (report schema v1.1)
+- **Tool:** `regcheck 1.2.0` (report schema v1.1)
 - **Summary:** 16 error(s), 1 warning(s) across 26 data row(s), 23 rules evaluated
 
 ## 1. Inputs and Integrity Fingerprints
@@ -583,8 +651,8 @@ run `python3 benchmarks/bench.py` to reproduce on your machine.
 dispatch:
 
 - Matrix: Python `3.10`, `3.11`, `3.12` on `ubuntu-latest`.
-- `python -m unittest discover -s tests -v` must pass — 116 unittest cases in total
-  (103 in `tests/test_validator.py` + 13 property/fuzz tests in
+- `python -m unittest discover -s tests -v` must pass — 125 unittest cases in total
+  (112 in `tests/test_validator.py` + 13 property/fuzz tests in
   `tests/test_properties.py`).
 - The clean sample must exit `0`; the failing sample must exit `1` (asserted by the
   workflow).
@@ -619,6 +687,11 @@ longer ships a Python 3.9 build; Python 3.13+ is not yet in the matrix either.
 - **Formal specification + property tests.** Conservation invariants, state transitions
   and complexity are written in `docs/SPECIFICATION.md` and exercised by randomized
   property tests in `tests/test_properties.py`.
+- **Documented decisions and operating model.** The three load-bearing choices (exact
+  `Decimal`, zero-dependency stdlib architecture, SHA-256 integrity evidence vs PKI
+  signatures) are recorded in [`docs/ADR.md`](docs/ADR.md); the T+0/T+1 gate, triage,
+  vendor incident and evidence-retention procedures are in
+  [`docs/TPM_RUNBOOK.md`](docs/TPM_RUNBOOK.md).
 
 ---
 
