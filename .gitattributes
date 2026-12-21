@@ -1,0 +1,6 @@
+# Normalize line endings for text sources; keep the report fixtures byte-stable.
+* text=auto eol=lf
+*.java text eol=lf linguist-language=Java
+*.sh text eol=lf
+*.csv text eol=lf
+*.json text eol=lf
