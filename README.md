@@ -278,7 +278,7 @@ cd reg-data-quality-checker
 # 5) Unit + property-based tests (JUnit 5, 125 tests)
 mvn verify
 #    ...or without Maven (needs the JUnit console launcher jar):
-JUNIT_JAR=/path/to/junit-platform-console-standalone-1.11.4.jar ./build.sh test
+JUNIT_JAR=/path/to/junit-platform-console-standalone-1.14.5.jar ./build.sh test
 
 # 6) Synthetic performance benchmark (10,000 and 100,000 rows)
 java -cp out/classes:out/bench-classes Benchmark
