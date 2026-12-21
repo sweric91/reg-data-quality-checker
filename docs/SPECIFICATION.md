@@ -5,7 +5,9 @@ data model, exact-decimal semantics, rule engine, state transitions,
 reconciliation conservation invariants, time/space complexity, the report
 integrity protocol, and the benchmark evidence.
 
-Version: `regcheck 1.2.0` · report schema `v1.1` · Python `>=3.9` (stdlib only).
+Version: `regcheck 2.0.0` (Java edition) · report schema `v1.1` · Java 17+ (JDK standard library only at runtime; JUnit 5 test scope only).
+
+See [`ADR.md`](ADR.md) ADR-004 for the Python 3 → Java 17 migration record.
 
 ---
 
@@ -66,7 +68,7 @@ are reported separately from type/domain/threshold findings.
 
 ### 2.3 Configuration profile
 
-`ValidationConfig` is the total set of parameters:
+`ValidationConfig` (class in `com.regcheck.model`) is the total set of parameters:
 
 ```
 ValidationConfig = (
@@ -77,9 +79,13 @@ ValidationConfig = (
 )
 ```
 
-Defaults are exactly those of regcheck `1.0.0`. A JSON profile (`--config`)
-may set any subset of these flat keys; omitted keys take defaults, so `{}` is
-the identity. Precedence on the CLI is:
+Defaults are unchanged from the original `1.0.0` schema (`date_from 2020-01-01`,
+`date_to 2030-12-31`, `min_notional 0.01`, `max_notional 10000000000`,
+`max_abs_net_amount 1000000000`, default currency/instrument/status allow-lists,
+`excluded_statuses [CANCELLED]`, `reconciliation_tolerance 0.01`,
+`max_decimal_places 2`). A JSON profile (`--config`) may set any subset of these
+flat keys; omitted keys take defaults, so `{}` is the identity. Precedence on the
+CLI is:
 
 ```
 defaults  <  --config profile  <  explicit CLI flags
@@ -94,75 +100,81 @@ configuration errors (exit code `2`).
 
 ## 3. Exact decimal semantics
 
-All monetary quantities, thresholds and sums are `decimal.Decimal`. No
-monetary arithmetic uses binary `float`.
+All monetary quantities, thresholds and sums are `java.math.BigDecimal`
+(`com.regcheck.model.Decimals`, `ValidationConfig`, `Values`). No monetary
+arithmetic uses binary `float`/`double`.
 
 ### 3.1 Parsing
 
-- CSV values are parsed from their exact decimal text (`Decimal(text.strip())`).
-- JSON numbers are decoded with `json.loads(..., parse_float=Decimal)`, so the
-  literal text in the file (`0.1`) becomes `Decimal("0.1")`, never the binary
-  approximation `0.10000000000000000555…`.
-- A Python `float` supplied programmatically is converted via `Decimal(str(x))`
+- CSV values are parsed from their exact decimal text
+  (`new BigDecimal(text.strip())`).
+- JSON numbers with a fraction or exponent are decoded from their literal text
+  directly to `BigDecimal` (scale preserved), so the literal text in the file
+  (`0.1`) becomes `BigDecimal("0.1")`, never the binary approximation
+  `0.10000000000000000555…`.
+- A `double` supplied programmatically is converted via `BigDecimal.valueOf(x)`
   (shortest round-trip decimal representation).
 - Non-finite values (`NaN`, `Infinity`, `-Infinity`) and booleans are rejected
   as invalid decimals.
 
 ### 3.2 Working context
 
-Every validation and reconciliation pass runs inside a fresh copy of:
+Every validation and reconciliation arithmetic operation goes through
+`Decimals.CONTEXT`:
 
 ```
-DECIMAL_CONTEXT = Context(prec=50, rounding=ROUND_HALF_UP)
+CONTEXT = MathContext(prec = 50, rounding = RoundingMode.HALF_UP)
+Decimals.add / subtract / multiply apply CONTEXT to each operation
 ```
 
 - Precision `50` decimal digits exceeds the input contract (2-decimal scale,
   default maximum notional `10¹⁰`) by a wide margin, so sums of realistic
   portfolios are **exact** — no intermediate rounding occurs.
-- The context is applied via `decimal.localcontext(...)`, so caller-global
-  decimal settings are neither read nor mutated.
+- `MathContext` is immutable and shared, so no caller-global state (locale,
+  rounding mode) is read or mutated.
 
 ### 3.3 Rounding policy
 
-- **No rounding occurs during checks.** Threshold comparisons (`<`, `>`),
-  absolute-value caps, and reconciliation differences (`|ledger − summary| > τ`)
-  are evaluated on exact decimals.
-- `ROUND_HALF_UP` is the declared policy for any explicit quantization. The
-  helper `regcheck.models.quantize_decimal(value, places)` is the single place
-  that applies it; it is not used inside validation.
-- Serialization uses plain base-10 formatting (`format(value, "f")`), never
-  scientific notation, preserving determinism and audit readability.
+- **No rounding occurs during checks.** Threshold comparisons (`compareTo < 0`,
+  `> 0`), absolute-value caps, and reconciliation differences
+  (`|ledger − summary| > τ`) are evaluated on exact decimals.
+- `RoundingMode.HALF_UP` is the declared policy for any explicit quantization.
+  The helper `Decimals.quantizeDecimal(value, places)` is the single place
+  that applies it (`BigDecimal.setScale(places, HALF_UP)`); it is not used inside
+  validation.
+- Serialization uses plain base-10 formatting (`BigDecimal.toPlainString()`),
+  never scientific notation, preserving determinism and audit readability.
+- `BigDecimal` has no signed zero: an input literal `-0.00` is normalized to
+  `0.00` (comparisons are unaffected).
 
 ### 3.4 Decimal test obligations
 
 - `0.1 + 0.2 == 0.3` exactly; a zero-tolerance reconciliation passes.
-- A sum whose digits exceed the default 28-digit Python context (41-digit
-  notionals × 3) is still exact under the 50-digit context.
-- Reports contain no JSON floating-point numbers (`float`).
+- A sum of 41-digit notionals × 3 is exact under the 50-digit context
+  (`RuleEngineAndDecimalTest.test_large_sum_uses_50_digit_context_exactly`).
+- Reports contain no JSON floating-point numbers (`Double`/`Float`/`BigDecimal`
+  values) — decimals are always rendered as strings.
 
 ---
 
 ## 4. Rule engine
 
-Rules are declarative objects in `regcheck/rules.py` implementing structural
-protocols:
+Rules are declarative classes in `com.regcheck.rules` implementing interfaces:
 
 ```
-Rule(Protocol):
-    rule_ids: tuple[str, ...]
-    evaluate(context: DatasetContext | RowContext) -> list[Finding]
-
-ReconciliationRule(Protocol):
-    rule_ids: tuple[str, ...]
-    evaluate_group(context: GroupReconciliationContext) -> GroupReconciliationResult
+Rule              { List<String> ruleIds(); }
+DatasetRule       extends Rule { List<Finding> evaluate(DatasetContext context); }
+RowRule           extends Rule { List<Finding> evaluate(RowContext context); }
+ReconciliationRule extends Rule { GroupReconciliationResult evaluateGroup(GroupReconciliationContext context); }
 ```
 
-`RuleDefinition` declares, for each of the 23 rule ids, its check group,
-severity, description and scope. `RULE_REGISTRY` maps id → definition;
-`RULE_CATALOG` is the dict view used by the report. At import time the module
-asserts that the union of `rule_ids` across all active registries equals the
-catalog exactly (every declared rule has an implementation, and no
-implementation emits an undeclared rule).
+`RuleCatalog` declares, for each of the 23 rule ids, its check group,
+severity, description and scope (`RULE_DEFINITIONS`, `CHECK_GROUPS`).
+`RULE_REGISTRY` maps id → `RuleDefinition`; `RULE_CATALOG` is the map view used
+by the report. In the static initializer of `RuleRegistries`, the union of
+`ruleIds()` across all active registries is asserted to equal the catalog
+exactly (every declared rule has an implementation, and no implementation
+emits an undeclared rule).
 
 Evaluation order per ledger row (each rule receives the same immutable row and
 shared uniqueness state):
@@ -194,17 +206,21 @@ order independent of input row order.
 ### 5.1 Pipeline
 
 ```
-load_dataset(trades)  -> LoadedDataset(meta, columns, rows)
-load_dataset(summary) -> LoadedDataset(meta, columns, rows)
+DatasetLoader.loadDataset(trades)  -> LoadedDataset(meta, columns, rows)
+DatasetLoader.loadDataset(summary) -> LoadedDataset(meta, columns, rows)
   │
   ├─ dataset rules (schema)
   ├─ for each ledger row: row rules -> ERROR? -> E_err / eligible
   ├─ for each summary row: row rules -> ERROR? -> excluded / eligible summary
-  ├─ aggregate E_elig by G(t) (hash map, exact Decimal sums)
+  ├─ aggregate E_elig by G(t) (hash map, BigDecimal sums via Decimals.add)
   ├─ for each group in sorted(keys(ledger) ∪ keys(summary)):
   │      GroupReconciliationRule -> status + findings + diffs
   └─ sort findings -> ValidationResult(status, findings, reconciliation, ...)
 ```
+
+Orchestration lives in `com.regcheck.validator.Validator` (`validateTrades`,
+`validateSummary`, `reconcile`, `validate`); CSV/JSON reading and fingerprinting
+live in `DatasetLoader` + `CsvReader`.
 
 ### 5.2 Group reconciliation states
 
@@ -276,7 +292,7 @@ Every ledger row is counted exactly once across the three disjoint buckets.
 Σ_g S_g.net      = summary_total_net_amount
 ```
 
-These hold exactly in `Decimal` arithmetic because summation is exact under
+These hold exactly in `BigDecimal` arithmetic because summation is exact under
 the 50-digit context and addition is associative/commutative there.
 
 ### Invariant I3 — Difference conservation
@@ -319,7 +335,7 @@ Then:
   remains `MATCHED`.
 
 The inverse (merge) satisfies the same conservation law. This is the property
-checked by `tests/test_properties.py`.
+checked by `PropertyBasedTest` (`src/test/java/com/regcheck/PropertyBasedTest.java`).
 
 ### Invariant I6 — Tolerance decision
 
@@ -336,7 +352,7 @@ exact decimal `ε > 0`.
 ```
 payload   = report  \  { "report_sha256": * }
 canonical = JSON(payload, keys sorted, separators = (",", ":"),
-                 UTF-8, ensure_ascii = false, allow_nan = false)
+                 UTF-8, no ASCII escaping, no NaN/Infinity)
 report_sha256 = hex( SHA-256( UTF-8(canonical) ) )
 ```
 
@@ -348,15 +364,19 @@ report_sha256 = hex( SHA-256( UTF-8(canonical) ) )
   (including adding, removing or altering a field) changes the payload and
   therefore the digest.
 - `report_sha256` itself is excluded (it cannot hash itself).
+- The writer is `com.regcheck.json.Json.canonical` (a hand-written serializer in
+  the JDK-only codebase) and reproduces the Python `json.dumps(sort_keys=True,
+  separators=(",", ":"), ensure_ascii=False)` byte layout, so reports produced
+  by the Python 1.x edition verify under the Java 2.x CLI and vice versa.
 
 ### 7.2 Verification algorithm
 
 1. Read `audit_report.json`; require a JSON object.
 2. Require `report_sha256` to be a 64-character lowercase hexadecimal string.
 3. Recompute the digest as in §7.1.
-4. Compare in constant time (`hmac.compare_digest`).
+4. Compare in constant time (`java.security.MessageDigest.isEqual`).
 5. Optionally cross-check each `inputs[]` fingerprint against the file on disk
-   (informational: `MATCH` / `MISMATCH` / `MISSING`).
+   (informational: `MATCH` / `MISMATCH` / `MISSING` / `UNREADABLE`).
 
 ### 7.3 Security property and boundary
 
@@ -378,14 +398,14 @@ input bytes, `R` report size.
 
 | Stage | Time | Space |
 | --- | --- | --- |
-| `load_dataset` (CSV/JSON) | `O(B)` | `O(N + M)` materialized row dicts (implies `O(B)`) |
-| SHA-256 fingerprint (streamed 64 KiB chunks) | `O(B)` | `O(1)` |
+| `DatasetLoader.loadDataset` (CSV/JSON) | `O(B)` | `O(N + M)` materialized row maps (implies `O(B)`) |
+| SHA-256 fingerprint (whole byte array for inputs; 64 KiB chunks for verify re-hash) | `O(B)` | `O(B)` for dataset load, `O(1)` streaming for verification |
 | Dataset-level schema rules | `O(C)` (`C` = required columns, constant 9/5) | `O(C)` |
 | Row rules per ledger/summary row (8 / 6 rules, constant work, hash lookups) | `O(N + M)` expected | `O(1)` per row + `O(N + M)` worst-case uniqueness sets |
 | Reconciliation aggregation (single pass, hash map keyed by `G(t)`) | `O(N)` expected | `O(K)` |
 | Summary lookup / group merge | `O(M)` | `O(K)` |
-| Deterministic group sort | `O(K log K)` | `O(K)` |
-| Finding sort | `O(F log F)` | `O(F)` |
+| Deterministic group sort (`TreeSet`) | `O(K log K)` | `O(K)` |
+| Finding sort (stable TimSort) | `O(F log F)` | `O(F)` |
 | Report build + canonical JSON + SHA-256 | `O(R)` | `O(R)` |
 
 **Total time:** `O(N + M + B + K log K + F log F)`. With fixed input size in
@@ -405,30 +425,36 @@ numbers and produce deterministic sorted findings.
 
 ## 9. Benchmark evidence
 
-Script: `benchmarks/bench.py` (stdlib only, deterministic synthetic data with
-seed `20261218`, `--repeats 3`, median reported). Synthetic data is clean
-under default configuration (2-decimal amounts, allowed codes, 2026 dates,
-matching summary), 12 portfolio/currency/instrument combinations producing 9
-distinct `(portfolio, currency)` summary groups, ~3% `CANCELLED`.
+Program: `benchmarks/Benchmark.java` (JDK standard library only, deterministic
+synthetic data with seed `20261218`, `--repeats 3`, median reported). Synthetic
+data is clean under default configuration (2-decimal amounts, allowed codes,
+2026 dates, matching summary), 12 portfolio/currency/instrument combinations
+producing 9 distinct `(portfolio, currency)` summary groups, ~3% `CANCELLED`.
 
-Environment: **Python 3.12.16, Linux x86_64**. Timings depend on hardware; run
-the script locally to reproduce.
+Environment: **Java 21.0.13.1 (Temurin), Linux amd64** (`-cp out/classes:out/bench-classes
+Benchmark`). Timings depend on hardware; run the program locally to reproduce.
 
-| Trades rows | Summary groups | Repeats | validate median (s) | validate min (s) | report median (s) | Total median (s) | Trades/sec | Scaling vs smallest | Peak traced memory (MB) |
+| Trades rows | Summary groups | Repeats | validate median (s) | validate min (s) | report median (s) | Total median (s) | Trades/sec | Scaling vs smallest | Allocated MB/run |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10,000 | 9 | 3 | 0.1443 | 0.1403 | 0.0003 | 0.1445 | 69,317 | 1.00x | 11.5 |
-| 100,000 | 9 | 3 | 1.6013 | 1.5656 | 0.0003 | 1.6017 | 62,448 | 11.10x | 117.9 |
+| 10,000 | 9 | 3 | 0.1512 | 0.1140 | 0.0011 | 0.1560 | 66,128 | 1.00x | 53.8 |
+| 100,000 | 9 | 3 | 0.5417 | 0.5115 | 0.0007 | 0.5425 | 184,618 | 3.58x | 536.2 |
 
-- **Scaling:** 10× rows produced **11.10×** validate time — ratio-to-linear
-  `1.11`, consistent with `O(N)` (the small super-linear factor comes from
-  memory/GC pressure at 100k materialized rows).
-- **Memory scaling:** 11.5 MB → 117.9 MB for 10× rows (10.25×), consistent
-  with linear space for the loader's row materialization.
-- **Report overhead:** ~0.3 ms at both sizes — report generation is dominated
-  by the finding count and is negligible for clean data.
+- **Scaling:** 10× rows produced **3.58×** validate time — ratio-to-linear
+  `0.36` (the larger size benefits from JIT warm-up), consistent with `O(N)`
+  behavior.
+- **Memory scaling:** 53.8 MB → 536.2 MB of thread-allocated bytes per run for
+  10× rows (≈10×), consistent with linear space for the loader's row
+  materialization. (`Allocated MB/run` is measured with
+  `com.sun.management.ThreadMXBean.getThreadAllocatedBytes`, a proxy for the
+  Python edition's `tracemalloc` peak traced memory.)
+- **Report overhead:** ~0.7–1.1 ms — report generation is dominated by the
+  finding count and is negligible for clean data.
 
 Machine-readable results are written to `benchmarks/results.json` by
-`python3 benchmarks/bench.py --json benchmarks/results.json`.
+`java -cp out/classes:out/bench-classes Benchmark --json benchmarks/results.json`.
+
+For reference, the previous Python 3.12 implementation (v1.2.0) recorded
+1.6013 s validate median for 100,000 rows on its host.
 
 ---
 
@@ -437,22 +463,27 @@ Machine-readable results are written to `benchmarks/results.json` by
 - Findings are sorted by `(dataset_rank, row, rule, field)`; groups by key.
 - With `--timestamp` fixed and identical input bytes/parameters, the JSON
   report is byte-for-byte reproducible, and `report_sha256` is identical.
-- Rule registries and the catalog are validated at import time.
+- Rule registries and the catalog are validated in the static initializer of
+  `RuleRegistries` (fail fast at class load time).
 - No randomness, wall-clock time (except the report timestamp), environment
-  variables or locale-sensitive formatting enters validation or reconciliation.
+  variables or locale-sensitive formatting enters validation or reconciliation;
+  CLI/benchmark console formatting uses `Locale.ROOT`.
+- Report key insertion order is fixed (`LinkedHashMap`) and serialized in that
+  order; canonical JSON additionally sorts keys for hashing.
 
 ---
 
 ## 11. Property-based test obligations
 
-`tests/test_properties.py` implements randomized properties with fixed seeds:
+`src/test/java/com/regcheck/PropertyBasedTest.java` implements randomized
+properties with fixed seeds:
 
-| # | Property | Test class |
+| # | Property | Test methods (class `PropertyBasedTest`) |
 | --- | --- | --- |
-| 1 | Permutation invariance (trades and summary shuffling) | `PermutationInvarianceTests` |
-| 2 | Split/merge conservation and group-to-total conservation | `ConservationInvariantTests` |
-| 3 | Tampered report detection (field mutations, random leaf tampering, CLI exit codes) | `TamperedReportDetectionTests` |
-| 4 | Random malformed CSV/JSON fuzzing (no crashes, catalogue-consistent findings, deterministic, float-free JSON-serializable report) | `FuzzingTests` |
+| 1 | Permutation invariance (trades and summary shuffling) | `test_clean_dataset_is_permutation_invariant`, `test_mixed_valid_and_invalid_rows_are_permutation_invariant` |
+| 2 | Split/merge conservation and group-to-total conservation | `test_split_and_merge_preserve_reconciliation_totals`, `test_group_totals_conserve_overall_totals`, `test_decimal_split_identity_with_tenths_avoids_binary_float_noise` |
+| 3 | Tampered report detection (field mutations, random leaf tampering, CLI exit codes) | `test_untampered_report_verifies`, `test_tampering_any_field_invalidates_the_report`, `test_random_leaf_tampering_is_always_detected`, `test_json_reformatting_does_not_break_validity`, `test_cli_verify_report_exit_codes` |
+| 4 | Random malformed CSV/JSON fuzzing (no crashes, catalogue-consistent findings, deterministic, float-free JSON-serializable report) | `test_fuzz_random_csv_inputs`, `test_fuzz_random_json_inputs`, `test_fuzz_never_emits_uncatalogued_or_malformed_findings` |
 
-The complete suite (`python3 -m unittest discover -s tests -v`) runs all
-unittest cases across `test_validator.py` and `test_properties.py`.
+The complete suite (`mvn verify`, or `JUNIT_JAR=… ./build.sh test`) runs all 125
+JUnit 5 tests across the 12 test classes in `src/test/java/com/regcheck/`.

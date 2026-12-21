@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Launcher for the Java regcheck CLI.
+# Build first with ./build.sh (javac) or mvn -q package (Maven).
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$DIR/out/regcheck.jar" ]; then
+  exec java -jar "$DIR/out/regcheck.jar" "$@"
+fi
+if [ -f "$DIR/target/regcheck.jar" ]; then
+  exec java -jar "$DIR/target/regcheck.jar" "$@"
+fi
+echo "regcheck: build first with ./build.sh or mvn -q package" >&2
+exit 2

@@ -1,17 +1,17 @@
-# Python bytecode
-__pycache__/
-*.py[cod]
-
 # Local run outputs and build artifacts
 out/
+target/
 build/
-dist/
-*.egg-info/
+*.class
+*.jar
+lib/
 
-# Virtual environments and tooling
-.venv/
-.venv-*/
-.pytest_cache/
-.mypy_cache/
-.coverage
-htmlcov/
+# Maven
+.mvn/
+!.mvn/wrapper/maven-wrapper.properties
+
+# IDE and OS tooling
+.idea/
+*.iml
+.vscode/
+.DS_Store

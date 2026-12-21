@@ -7,16 +7,16 @@ consequences and the alternatives that were rejected.
 
 | ID | Decision | Status |
 | --- | --- | --- |
-| [ADR-001](#adr-001-exact-decimal-arithmetic-decimal-prec50-instead-of-ieee-754-float) | Exact decimal arithmetic (`Decimal`, `prec=50`) instead of IEEE-754 `float` | Accepted |
-| [ADR-002](#adr-002-zero-dependency-python-standard-library-architecture) | Zero-dependency Python standard library architecture for segmented bank environments | Accepted |
+| [ADR-001](#adr-001-exact-decimal-arithmetic-bigdecimal-mathcontext50-instead-of-ieee-754-float) | Exact decimal arithmetic (`BigDecimal`, `MathContext(50)`) instead of IEEE-754 `float` | Accepted (updated for Java) |
+| [ADR-002](#adr-002-zero-dependency-jdk-standard-library-architecture-java-17) | Zero-dependency JDK standard library architecture (Java 17+) for segmented bank environments | Accepted (updated for Java) |
 | [ADR-003](#adr-003-normalized-sha-256-integrity-evidence-and-its-boundary-to-pki-signatures) | Normalized SHA-256 integrity evidence (`report_sha256`) and its boundary to PKI signatures | Accepted |
+| [ADR-004](#adr-004-python-3-to-java-17-migration-v200) | Python 3 → Java 17 migration (v2.0.0) | Accepted |
 
 ---
 
-## ADR-001: Exact decimal arithmetic (`Decimal`, `prec=50`) instead of IEEE-754 `float`
+## ADR-001: Exact decimal arithmetic (`BigDecimal`, `MathContext(50)`) instead of IEEE-754 `float`
 
-- **Status:** Accepted
-- **Date:** 2026-12-18
+- **Status:** Accepted (originally 2026-12-18, updated 2026-12-22 for the Java edition)
 - **Deciders:** Regcheck maintainers (reporting controls, application management)
 
 ### Context
@@ -42,24 +42,29 @@ difference nobody explained" is exactly the finding auditors write up.
 
 ### Decision
 
-1. **All monetary values, thresholds and sums are `decimal.Decimal`.** No binary `float`
-   is used anywhere in the validation or reconciliation path.
-2. **Exact parsing from source text.** CSV values are parsed from their text directly;
-   JSON numbers are decoded with `json.loads(..., parse_float=Decimal)` so the value in
-   the file is preserved exactly. Python `float` is accepted only from programmatic
-   callers and is converted through its shortest decimal string form
-   (`Decimal(str(value))`).
-3. **One working context: `Context(prec=50, rounding=ROUND_HALF_UP)`.** Every
-   validation/reconciliation run executes inside a fresh copy of this context
-   (`localcontext(decimal_working_context())`). 50 digits is orders of magnitude larger
-   than the 2-decimal contract scale and large book sums, so additions are exact and no
-   intermediate rounding can leak into a tie-out.
-4. **No rounding during checks.** Validation compares exact decimals (`<`, `>`,
-   `abs(a - b) > tolerance`); nothing is quantized before comparison. Explicit rounding
-   exists only through one documented helper (`regcheck.models.quantize_decimal`,
-   `ROUND_HALF_UP`), used when a caller needs a derived figure.
-5. **Plain base-10 serialization.** Reports render decimals with `format(value, "f")`
-   (never scientific notation) so the audit report stays human-readable and reproducible.
+1. **All monetary values, thresholds and sums are `java.math.BigDecimal`.** No binary
+   `float`/`double` is used anywhere in the validation or reconciliation path.
+2. **Exact parsing from source text.** CSV values are parsed with
+   `new BigDecimal(text)` directly; JSON numbers with a fraction or exponent are decoded
+   from their literal text into `BigDecimal` (scale preserved), so the value in the file
+   is reproduced exactly. A Java `double` is accepted only from programmatic callers and
+   is converted through `BigDecimal.valueOf(value)` (its shortest decimal string form).
+3. **One working context: `MathContext(50, RoundingMode.HALF_UP)`.** Every
+   validation/reconciliation arithmetic step goes through `Decimals.add/subtract/multiply`
+   which apply this context (`Decimals.CONTEXT`, `prec=50`, `ROUND_HALF_UP`). 50 digits is
+   orders of magnitude larger than the 2-decimal contract scale and large book sums, so
+   additions are exact and no intermediate rounding can leak into a tie-out.
+4. **No rounding during checks.** Validation compares exact decimals
+   (`compareTo() < 0`, `> 0`, `abs(a - b) > tolerance`); nothing is quantized before
+   comparison. Explicit rounding exists only through one documented helper
+   (`Decimals.quantizeDecimal(value, places)`, `HALF_UP`), used when a caller needs a
+   derived figure.
+5. **Plain base-10 serialization.** Reports render decimals with
+   `BigDecimal.toPlainString()` (never scientific notation) so the audit report stays
+   human-readable and reproducible.
+6. **Signed zero.** `BigDecimal` has no signed zero; an input literal `-0.00` is
+   normalized to `0.00` (in the Python edition the finding message printed `-0.00`).
+   Comparison decisions are identical (`-0.00 == 0.00`).
 
 ### Consequences
 
@@ -67,11 +72,12 @@ difference nobody explained" is exactly the finding auditors write up.
   (`configs/ifrs9_ledger_recon.json`) is meaningful; thresholds have no floating-point
   edge cases; identical inputs and `--timestamp` produce byte-identical reports and
   identical `report_sha256`; findings can be explained to an auditor in base-10 arithmetic.
-- **Negative.** Decimal arithmetic is slower than binary float. Measured cost is
-  acceptable: 10,000 rows validate end-to-end in ~0.144 s and 100,000 rows in ~1.60 s
+- **Negative.** Decimal arithmetic is slower than binary floating point, though the Java
+  edition measures 10,000 rows end-to-end in ~0.15 s and 100,000 rows in ~0.54 s
   (see `benchmarks/results.json`), i.e. the control runs inside any T+0/T+1 batch window.
   Contributors must respect the rule that no `float` enters the money path; this is
-  enforced by review and exercised by unit tests (`DecimalPolicyTests`) and property tests.
+  enforced by review and exercised by `RuleEngineAndDecimalTest` (decimal policy tests)
+  and the property/fuzz tests.
 - **Compatibility.** `ValidationConfig` and the report `parameters` block always carry
   decimals as strings, so a stored profile or report never depends on binary float text.
 
@@ -79,17 +85,16 @@ difference nobody explained" is exactly the finding auditors write up.
 
 | Option | Why rejected |
 | --- | --- |
-| IEEE-754 `float` | Silent binary rounding breaks exact tie-outs and boundary thresholds; not defensible to an auditor. |
+| IEEE-754 `float` / `double` | Silent binary rounding breaks exact tie-outs and boundary thresholds; not defensible to an auditor. |
 | Integer minor units (cents) | Currency-dependent scale (JPY has 0, KRW has 0, others 2–3), conflicts with the decimal input contract, and complicates multi-currency books and FX figures that are not cents-denominated. |
-| `fractions.Fraction` | Slower, awkward serialization/printing, overkill — decimal values are terminating fractions by contract. |
-| Third-party money/decimal library | Adds a dependency, supply-chain surface and licensing review for something the standard library already provides. |
+| Third-party money/decimal library | Adds a dependency, supply-chain surface and licensing review for something `java.math.BigDecimal` already provides. |
+| `BigDecimal` without a declared context | Default arithmetic is exact for add/subtract but `divide`/quantize behaviour would be implicit; pinning a single 50-digit `MathContext` keeps the rounding policy in one place. |
 
 ---
 
-## ADR-002: Zero-dependency Python standard library architecture
+## ADR-002: Zero-dependency JDK standard library architecture (Java 17+)
 
-- **Status:** Accepted
-- **Date:** 2026-12-18
+- **Status:** Accepted (originally 2026-12-18 for Python, updated 2026-12-22 for Java)
 - **Deciders:** Regcheck maintainers (reporting controls, application management)
 
 ### Context
@@ -99,45 +104,50 @@ batch hosts inside a bank's segregated (망분리 / network-segmented) zones. In
 environment:
 
 - outbound internet access from the runtime host is typically blocked, and package
-  indexes (PyPI or an internal mirror) are not reachable without a change request;
+  repositories (PyPI, Maven Central or an internal mirror) are not reachable without a
+  change request;
 - every third-party component adds procurement, licence, vulnerability-scanning (SCA/SBOM)
   and patch-management obligations — a slow review cycle for a reporting control that
   may need to be deployed before the next regulatory deadline;
-- the available interpreter is often a pinned, vendor-supported Python (3.9+); new
-  packages frequently assume newer versions;
+- the available runtime is a pinned, vendor-supported JDK (17 or 21 LTS);
 - an auditor will ask *what code and what libraries produced this evidence*, and a
   short, complete dependency list is the cheapest answer.
 
 ### Decision
 
-1. **Runtime code uses the Python 3.9+ standard library only.** `argparse`, `csv`, `json`,
-   `hashlib`, `hmac`, `decimal`, `dataclasses`, `datetime`, `pathlib`, `re`, `typing` —
-   no runtime dependencies (`dependencies = []` in `pyproject.toml`).
-2. **No build step for the standard run path.** The tool runs as
-   `python3 -m regcheck ...` directly from a checkout or an extracted archive; the
-   editable/console-script install (`pip install -e .`, `regcheck`) is optional sugar.
-3. **Domain logic lives in small, importable modules** (`models`, `config`, `rules`,
-   `validator`, `report`, `cli`) behind typed dataclasses and protocol-style registries,
-   so it stays testable with the built-in `unittest` runner — no test framework dependency.
+1. **Runtime code uses the JDK 17+ standard library only.** `java.math.BigDecimal`,
+   `java.security.MessageDigest`, `java.time`, `java.nio.file`, `java.util` — no runtime
+   dependencies (`pom.xml` has only a `test`-scope JUnit 5 dependency). The JSON reader/
+   writer (`com.regcheck.json.Json`) and CSV reader (`com.regcheck.validator.CsvReader`)
+   are hand-written so the canonical report bytes stay under our control.
+2. **Two build paths, both JDK-only.** `./build.sh` compiles with `javac --release 17`,
+   packages `out/regcheck.jar` and the benchmark, and can run the tests when
+   `JUNIT_JAR` points at the JUnit console launcher; `mvn -B verify` is the standard
+   Maven path (tests + jar). Neither requires any runtime library download.
+3. **Domain logic lives in small, importable packages** (`model`, `config`, `json`,
+   `rules`, `validator`, `report`, `cli`) behind records, interfaces and typed registries,
+   so it stays testable with JUnit 5 (test scope only).
 4. **Capabilities that would normally pull a library are implemented deliberately:**
    - schema/threshold/domain/reconciliation rules → declarative registry of 23 rules;
-   - rich CLI formatting → plain text to stdout plus Markdown/JSON reports;
-   - integrity hashing → `hashlib` SHA-256 with canonical JSON serialization;
-   - verifiable quality → `unittest` + randomized property/fuzz tests in `tests/`.
-5. **CI covers the supported matrix (Python 3.10–3.12 on `ubuntu-latest`)** with only
-   the interpreter available on the runner; nothing is `pip install`ed.
+   - rich CLI parsing → small hand-written parser with the same flags and exit codes;
+   - canonical/pretty JSON → deterministic writer matching the Python `json` layout;
+   - integrity hashing → `MessageDigest("SHA-256")` with canonical JSON serialization;
+   - verifiable quality → JUnit 5 unit + randomized property/fuzz tests in
+     `src/test/java/`.
+5. **CI covers the supported matrix (Java 17 and Java 21 Temurin on `ubuntu-latest`)**
+   with Maven, plus a `javac`-only job that uses `./build.sh` and never touches Maven.
 
 ### Consequences
 
-- **Positive.** Runs on locked-down hosts with no install step and no internet access;
-  no PyPI supply-chain exposure, no transitive CVEs, no licence review; trivially
-  portable into any WORM/evidence archive alongside the report; small, auditable code
-  base; deterministic behaviour across environments; fast onboarding for reviewers.
-- **Negative.** Some conveniences must be written by hand (CLI flags, flat JSON
-  validation, Markdown rendering). If the control later needs a database extractor, Excel
+- **Positive.** Runs on locked-down hosts with only a JDK and no internet access;
+  no runtime supply-chain exposure, no transitive CVEs, no licence review; a single
+  `regcheck.jar` is portable into any WORM/evidence archive alongside the report; small,
+  auditable code base; deterministic behaviour across environments; fast onboarding for
+  reviewers.
+- **Negative.** Some conveniences must be written by hand (JSON parsing, CSV parsing,
+  CLI flags, Markdown rendering). If the control later needs a database extractor, Excel
   reader or PDF output, a dependency decision must be made explicitly through a new ADR
-  (for example, vendoring an approved internal package into the bank's artifact
-  repository) rather than an ad-hoc `pip install`.
+  rather than an ad-hoc dependency.
 - **Operational note.** The standard library contract is a design constraint, not a
   suggestion: pull requests that add third-party runtime imports are rejected unless
   recorded as a superseding ADR.
@@ -146,17 +156,18 @@ environment:
 
 | Option | Why rejected |
 | --- | --- |
-| `pandas` / `polars` for loading and aggregation | Large dependency footprint, binary wheels per platform/Python version, install blocked in segmented environments, float-first defaults conflict with ADR-001. |
-| `click` / `typer` for the CLI | Convenience only; `argparse` covers the full option set (20 flags) and the exit-code contract without a dependency. |
-| `jsonschema` / `pydantic` for profile validation | The `ValidationConfig` schema is small and already validated by hand with precise error messages; a dependency is unjustified. |
-| Single monolithic script | No layered testability (properties, registry consistency), harder for a reviewer to audit. |
+| Jackson / Gson for JSON | Runtime dependency and version/supply-chain surface; the JSON model needed by the report has a strict canonical byte layout we need to control ourselves. |
+| Apache Commons CSV | The CSV contract is one small dialect (comma, double quote, `""` escaping); a few dozen lines are sufficient and preserve exact `DictReader` semantics. |
+| picocli / Spring Shell | Convenience only; the option set is small and the exit-code contract is easier to guarantee directly. |
+| Spring Boot | Heavyweight framework, dependency tree, startup cost; out of scope for a batch CLI control. |
+| Single monolithic class | No layered testability (properties, registry consistency), harder for a reviewer to audit. |
 
 ---
 
 ## ADR-003: Normalized SHA-256 integrity evidence and its boundary to PKI signatures
 
 - **Status:** Accepted
-- **Date:** 2026-12-18
+- **Date:** 2026-12-18 (command examples updated 2026-12-22 for Java)
 - **Deciders:** Regcheck maintainers (reporting controls, application management)
 
 ### Context
@@ -180,12 +191,14 @@ key lifecycle management.
    input files at the recorded path as an informational cross-check.
 2. **Record a normalized report digest (`report_sha256`).** The field is the SHA-256 of
    the canonical JSON serialization of the whole report payload **excluding
-   `report_sha256` itself**: object keys sorted, compact `,`/`:` separators, UTF-8,
-   `ensure_ascii=False`. The payload covers `inputs[].sha256`, `parameters`, `checks`,
+   `report_sha256` itself**: object keys sorted, compact `,`/`:` separators, UTF-8, no
+   ASCII escaping. The payload covers `inputs[].sha256`, `parameters`, `checks`,
    `findings`, `error_rows` and `reconciliation`, so any semantic change to the report
-   changes the digest while whitespace/key-order reformatting does not.
+   changes the digest while whitespace/key-order reformatting does not. The Java writer
+   (`com.regcheck.json.Json.canonical`) reproduces the same byte layout as the Python
+   edition, so reports from either version verify with either CLI.
 3. **Verification is a first-class command.**
-   `python3 -m regcheck --verify-report <audit_report.json>` recomputes the digest and
+   `./regcheck --verify-report <audit_report.json>` recomputes the digest and
    exits `0` (valid), `1` (invalid/tampered) or `2` (unreadable). With a fixed
    `--timestamp` and identical inputs, the report and digest are byte-for-byte
    reproducible.
@@ -224,10 +237,116 @@ key lifecycle management.
 | Option | Why rejected |
 | --- | --- |
 | No digest at all | Stored reports could be edited with no detection; unusable as audit evidence. |
-| HMAC inside the tool | Still requires a shared secret distributed to every runner; `hmac` is stdlib, but key distribution/rotation belongs to the platform's KMS, not to this tool. Suitable as the external layer described above. |
-| Embedded PKI signature (`cryptography` / `openssl`) | Adds a dependency and key-lifecycle scope (issuance, rotation, revocation, HSM) that is an organizational service, not a CLI utility; the boundary is cleaner when signing is layered externally over the digest. |
+| HMAC inside the tool | Still requires a shared secret distributed to every runner; key distribution/rotation belongs to the platform's KMS, not to this tool. Suitable as the external layer described above. |
+| Embedded PKI signature (`java.security` / Bouncy Castle / external openssl) | Adds key-lifecycle scope (issuance, rotation, revocation, HSM) that is an organizational service, not a CLI utility; the boundary is cleaner when signing is layered externally over the digest. |
 | Hash the raw file bytes | Breaks on innocuous reformatting/key reordering and on the self-referential hash field; canonical JSON gives a stable semantic digest. |
 | Blockchain / external ledger | Disproportionate operational cost for a reporting gate; an append-only store plus signing satisfies the requirement. |
+
+---
+
+## ADR-004: Python 3 → Java 17 migration (v2.0.0)
+
+- **Status:** Accepted
+- **Date:** 2026-12-22
+- **Deciders:** Regcheck maintainers (portfolio owner)
+- **Trigger:** The repository is featured on the owner's LinkedIn/profile as the flagship
+  control-engineering sample; the profile lists Java-based enterprise financial systems,
+  and the owner asked for the project to be presented in Java ("the GitHub on my
+  LinkedIn is Python — rebuild it in Java").
+
+### Context
+
+The v1.2.0 implementation was a pure Python 3 standard-library toolkit (≈3,200 lines of
+source + ≈2,700 lines of `unittest` tests). It is referenced by URL from LinkedIn,
+resumes and job applications:
+`https://github.com/sweric91/reg-data-quality-checker` and
+`https://github.com/sweric91`. Requirements for the migration:
+
+- **The repository URL, name and public contract must not break** — the same repository
+  is rewritten in place, the CLI flags and exit codes stay the same, the report schema
+  `1.1` and the `report_sha256` protocol stay the same, and the three regulatory profiles
+  and sample datasets remain byte-compatible.
+- **The GitHub language bar must show Java**: Python sources, tests, benchmarks and
+  `pyproject.toml` must be removed rather than kept alongside (a hybrid repo would still
+  be coloured mostly Python and would confuse reviewers).
+- **Behaviour parity is the acceptance bar** — the 125 Python tests become the Java test
+  suite; the Java CLI must reproduce the Python `audit_report.json` / `audit_report.md`
+  byte-for-byte for the sample datasets and profiles apart from the tool version string
+  and the updated verification command line.
+- **The "zero runtime dependency" property from ADR-002 must survive** — no framework,
+  no JSON library, no CLI library.
+
+### Decision
+
+1. **Full rewrite in Java 17 (release target 17; CI runs JDK 17 and JDK 21).** Packages:
+   `com.regcheck.model`, `.config`, `.json`, `.rules`, `.validator`, `.report`, `.cli`,
+   `.util`; entry points `com.regcheck.Main` (`java -jar`) and the `./regcheck` launcher.
+2. **Port the architecture 1:1, not a re-design.** One class per Python module
+   responsibility: `Decimals` (exact-decimal policy), `ValidationConfig`, `Finding`,
+   `DatasetMeta`, `ValidationResult`, `RuleCatalog` + 15 rule classes + `RuleRegistries`,
+   `DatasetLoader`/`CsvReader`, `Validator`, `Json`, `ConfigLoader`, `Reports`
+   (build/render/write/verify), `Cli`. Messages, ordering, field names and report key
+   order are kept identical so evidence comparison across versions works.
+3. **Hand-written JSON and CSV layers** to keep runtime dependency-free and byte-exact:
+   - `Json.parse` maps integer literals to `Long`/`BigInteger` and fractional/exponent
+     literals to `BigDecimal` (equivalent to Python's `parse_float=Decimal`);
+   - `Json.canonical` sorts keys, uses compact separators and Python-`json`-compatible
+     string escaping, so `report_sha256` values from the Python edition verify unchanged;
+   - `Json.pretty` reproduces Python's `json.dumps(indent=2, ensure_ascii=False)` layout;
+   - `CsvReader` reproduces Python `csv.DictReader` (excel dialect) semantics including
+     blank-line skipping, missing trailing cells (`null`), extra cells ignored, and
+     quoted fields spanning lines without inserting a newline (Python's `splitlines()` +
+     reader behaviour).
+4. **Tests: port all 125 Python test methods to JUnit 5** across 12 test classes
+   (`SampleAndSchemaTest`, `TypeAndDomainTest`, `ThresholdAndUniquenessTest`,
+   `ReconciliationTest`, `InputFormatTest`, `ReportTest`, `CliTest`, `ConfigProfileTest`,
+   `RegulatoryProfileTest`, `RuleEngineAndDecimalTest`, `ReportIntegrityTest`,
+   `PropertyBasedTest`). JUnit 5 is a **test-scope-only** dependency; runtime remains JDK
+   standard library only. The property/fuzz generators use `java.util.Random` with fixed
+   seeds.
+5. **Two build paths.** `pom.xml` (Maven: compile `--release 17`, surefire, jar named
+   `target/regcheck.jar`) for CI and developers with Maven; `./build.sh` (javac + jar,
+   optional JUnit console run, benchmark compile) for locked-down/JDK-only hosts.
+   CI matrix runs `mvn verify` on Java 17 and 21 plus a javac-only job.
+6. **Version and metadata.** Tool version becomes `2.0.0` (major language rewrite);
+   report schema stays `1.1`; `report_sha256`'s `tool.version` field naturally changes
+   with the version. Repository description and topics move from `Python` to `Java`, and
+   the profile README (`sweric91/sweric91`) is updated in the same change.
+7. **Benchmark ported** to `benchmarks/Benchmark.java` (10,000 / 100,000 rows, median of
+   3 runs, allocated-bytes memory proxy); `benchmarks/results.json` is refreshed with the
+   Java measurement.
+
+### Consequences
+
+- **Positive.** GitHub now reports the repository as Java; the project matches the Java
+  financial-IT profile it is showcased against; no runtime dependencies; exact-decimal
+  and integrity semantics preserved; all 125 behavioural tests carried over; CI verifies
+  Java 17 and 21 plus a no-Maven build; the Java CLI verified Python-generated reports
+  during the migration (identical canonical hash).
+- **Negative / accepted differences.**
+  - `BigDecimal` has no signed zero: `-0.00` renders as `0.00` (validation outcomes are
+    identical).
+  - `Values.pyStr` for exponent-form JSON numbers uses plain notation
+    (`1e30` → `1000…0`) where Python `str(Decimal('1E+30'))` used scientific notation;
+    this only affects the human-readable `value` text for malformed numeric inputs.
+  - JSON parsing is strict RFC 8259 plus `NaN`/`Infinity` literals; numeric underscores
+    (`1_000`) accepted by Python `Decimal` are rejected as invalid decimals.
+  - `mvn` tests require Maven Central on first run to fetch JUnit 5 (test scope only);
+    `./build.sh` needs no network when `JUNIT_JAR` is supplied locally (CI's javac job
+    runs the CLI without tests).
+- **Not changed.** LinkedIn profile text was not edited as part of this change; the
+  linked repository URL is unchanged. If the LinkedIn summary mentions Python, that
+  wording should be updated separately by the owner.
+
+### Alternatives considered
+
+| Option | Why rejected |
+| --- | --- |
+| GraalPy / Jython wrapper | Still a Python codebase; GitHub language detection and the owner's request are not satisfied; adds a heavy runtime. |
+| Keep Python alongside a Java facade | Duplicate logic/tests, confusing language bar, two sources of truth — violates "why this is Java". |
+| Spring Boot / picocli / Jackson rewrite | Adds runtime dependencies, contradicts ADR-002 and inflates a small control tool. |
+| Kotlin / Scala | Also JVM, but the profile and enterprise Java stack are Java 17/21; plain Java stays closest to the owner's day-to-day platform. |
+| Port only the rules, keeping Python CLI | Would leave the repository predominantly Python and break the single-command story. |
 
 ---
 

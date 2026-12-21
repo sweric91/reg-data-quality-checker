@@ -9,7 +9,9 @@ evidence).
 how findings are triaged (`ERROR` vs `WARNING`), how upstream/vendor feed failures are
 handled, and what evidence is retained for audit.
 
-> The command syntax, exit codes and rule ids in this runbook match regcheck 1.2.0.
+> The command syntax, exit codes and rule ids in this runbook match regcheck 2.0.0 (Java edition).
+> `./regcheck` is a thin launcher for `java -jar out/regcheck.jar` (or `target/regcheck.jar`
+> after `mvn package`); `java -jar <jar>` is an equivalent invocation on hosts without the launcher.
 > Time-of-day cutoffs below are **illustrative** — the exact deadline and the regulator's
 > correction window for each regime (T+0 same-day vs T+1 next business day) must be
 > confirmed against the current regulatory obligation and the firm's reporting calendar.
@@ -21,7 +23,7 @@ handled, and what evidence is retained for audit.
 ```text
  upstream feed                pre-gate              regcheck gate            decision
  -------------                --------              -------------            --------
- extract lands  ──▶  file sanity check  ──▶  python3 -m regcheck    ──▶  exit 0  PASS / PASS_WITH_WARNINGS ──▶ submit, file evidence
+ extract lands  ──▶  file sanity check  ──▶  ./regcheck    ──▶  exit 0  PASS / PASS_WITH_WARNINGS ──▶ submit, file evidence
  (ledger +            (exists, size,          --trades ...                 │
   summary)             row count, SHA-256      --summary ...                ├─ exit 1  FAIL (ERROR findings) ──▶ BLOCK submission, raise incident
                        against manifest)       --config configs/<profile>   │
@@ -29,7 +31,7 @@ handled, and what evidence is retained for audit.
                                                │
                                                ▼
                                     audit_report.md / audit_report.json
-                                    python3 -m regcheck --verify-report <json>
+                                    ./regcheck --verify-report <json>
                                                │
                                                ▼
                                     evidence archive (WORM / immutable) + gate decision record
@@ -93,18 +95,20 @@ each reporting regime; the template below is the operating pattern.
 - [ ] File exists, is non-empty, and its SHA-256 matches the manifest/vendor notification.
 - [ ] Row count is within the expected range versus the prior period (flag > ±20% drift).
 - [ ] Effective-dated profile selected (one of `configs/*.json`, see §6).
-- [ ] Tool version recorded (`python3 -m regcheck --version`). Version changes are logged
+- [ ] Tool version recorded (`./regcheck --version`). Version changes are logged
       as a release event; the gate never runs an unpinned or ad-hoc modified copy.
 
 ### Step 1 — Run the gate
 
 ```bash
-python3 -m regcheck \
+./regcheck \
   --trades   <ledger file> \
   --summary  <summary file> \
   --config   configs/otc_trade_reporting.json \
   --out-dir  evidence/<report-date>/<run-id>/ \
   --timestamp <cutoff-run-time UTC, optional>
+# equivalent without the launcher:
+# java -jar out/regcheck.jar --trades ... --summary ... --config ... --out-dir ...
 ```
 
 `audit_report.json`, `audit_report.md` and the console summary are produced. The exit code
@@ -147,7 +151,7 @@ is the gate signal.
 
 ### 4.1 `WARNING` handling — the only non-blocking class
 
-At v1.2.0 the rule catalog emits exactly one `WARNING` rule:
+At v2.0.0 the rule catalog emits exactly one `WARNING` rule:
 
 | Rule | Meaning | Default handling | Escalation trigger |
 | --- | --- | --- | --- |
@@ -243,7 +247,7 @@ For **every** gate run (accepted, conditional and blocked):
 - [ ] `audit_report.json` — machine-readable evidence, includes `parameters`, `inputs[]`
       fingerprints, `findings[]`, `error_rows`, `reconciliation`, `report_sha256`.
 - [ ] `audit_report.md` — human-readable twin for reviewers.
-- [ ] `python3 -m regcheck --verify-report <audit_report.json>` output showing
+- [ ] `./regcheck --verify-report <audit_report.json>` output showing
       `Integrity: VALID` (exit `0`); record the command date/operator.
 - [ ] **Exact input files** (or an immutable archived copy) with the SHA-256 and byte size
       that appear in `inputs[]`. Fingerprints without the retained file cannot be re-performed.
@@ -280,19 +284,19 @@ For **every** gate run (accepted, conditional and blocked):
 ## 8. Quick reference
 
 ```bash
-# tool version
-python3 -m regcheck --version
+# tool version (build first with ./build.sh or mvn -q package)
+./regcheck --version
 
 # gate run with a regulatory profile
-python3 -m regcheck --trades ledger.csv --summary summary.csv \
+./regcheck --trades ledger.csv --summary summary.csv \
   --config configs/ifrs9_ledger_recon.json \
   --out-dir evidence/2026-12-18/run-01/
 
 # verify a stored report (exit 0 valid, 1 tampered, 2 unreadable)
-python3 -m regcheck --verify-report evidence/2026-12-18/run-01/audit_report.json
+./regcheck --verify-report evidence/2026-12-18/run-01/audit_report.json
 
-# unit + property tests
-python3 -m unittest discover -s tests -v
+# unit + property tests (125 JUnit 5 tests)
+mvn verify                          # or: JUNIT_JAR=/path/to/junit-console.jar ./build.sh test
 ```
 
 | Exit code | Meaning | Gate action |
@@ -301,8 +305,8 @@ python3 -m unittest discover -s tests -v
 | `1` | `FAIL` — at least one `ERROR`; or tampered report on verify | Block, incident, remediate, re-run |
 | `2` | Usage/input/config error; unreadable report | Fix files/profile, re-run |
 
-**Finding classes:** severity is fixed by the rule catalog (`regcheck/rules.py`) — 22
-`ERROR` rules + 1 `WARNING` rule (`AMOUNT_PRECISION`) as of v1.2.0. To see what a run
+**Finding classes:** severity is fixed by the rule catalog (`com.regcheck.rules.RuleCatalog`) — 22
+`ERROR` rules + 1 `WARNING` rule (`AMOUNT_PRECISION`) as of v2.0.0. To see what a run
 evaluated, read `checks[]` and `parameters` in `audit_report.json`.
 
 ---
@@ -310,5 +314,5 @@ evaluated, read `checks[]` and `parameters` in `audit_report.json`.
 ## Related documents
 
 - [`../README.md`](../README.md) — CLI reference, profiles, report structure, rule reference.
-- [`ADR.md`](ADR.md) — design rationale (decimal arithmetic, stdlib-only architecture, integrity hash boundary).
+- [`ADR.md`](ADR.md) — design rationale (decimal arithmetic, stdlib-only architecture, integrity hash boundary, Python → Java migration).
 - [`SPECIFICATION.md`](SPECIFICATION.md) — formal invariants and integrity protocol.

@@ -2,10 +2,31 @@
 
 [![CI](https://github.com/sweric91/reg-data-quality-checker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sweric91/reg-data-quality-checker/actions/workflows/ci.yml)
 
-Lightweight Python validation & audit-trail toolkit for regulatory reporting datasets
+Lightweight **Java 17+** validation & audit-trail toolkit for regulatory reporting datasets
 (schema, threshold, reconciliation, and audit report).
 
-Pure Python 3 standard library. No third-party dependencies.
+JDK standard library only at runtime. No third-party runtime dependencies. Tests use JUnit 5
+(test scope only). Build with `javac` alone (`./build.sh`) or with Maven (`pom.xml`).
+
+> **v2.0.0 — Java edition.** The tool was rebuilt from Python 3 to Java 17+ while keeping
+> the exact CLI contract, the 23-rule catalog, the three regulatory profiles, the report
+> schema (`1.1`) and the `report_sha256` integrity scheme. The migration is recorded in
+> [`docs/ADR.md`](docs/ADR.md) (ADR-004); the repository URL and all existing links are
+> unchanged.
+
+---
+
+## Executive snapshot
+
+| What | Where |
+| --- | --- |
+| Purpose | Control-check a trade-level ledger against its aggregated summary and produce tamper-evident audit evidence |
+| Implementation | Java 17+ (compatible with JDK 21), `com.regcheck.*` packages, JDK standard library only at runtime |
+| Rules | 23 catalogued rules in 6 check groups (schema, type, domain, threshold, uniqueness, reconciliation) |
+| Profiles | 3 effective-dated JSON profiles: `configs/otc_trade_reporting.json`, `configs/ifrs9_ledger_recon.json`, `configs/internal_control_sox.json` |
+| Tests | 125 JUnit 5 tests (unit, CLI, report, integrity, profile, property/fuzz), CI matrix Java 17 & 21 |
+| Evidence | `audit_report.json` (schema v1.1) + `audit_report.md`, input SHA-256 fingerprints, canonical `report_sha256` |
+| Exit codes | `0` pass / valid report · `1` validation failure or tampered report · `2` usage or input error |
 
 ---
 
@@ -23,7 +44,8 @@ This repository is a compact, working answer to those questions:
   `ERROR` vs `WARNING` severities that map to *block submission* vs *correct by T+1*.
 - **Reconciliation ownership** — group-level tie-outs per `(portfolio, currency)` with a
   declared tolerance, including a `0.00` zero-tolerance IFRS 9 profile, on exact
-  `Decimal(prec=50)` arithmetic so a break is real and never floating-point noise.
+  `BigDecimal` arithmetic with a 50-digit `MathContext` so a break is real and never
+  floating-point noise.
 - **Control governance** — effective-dated JSON profiles for OTC trade reporting,
   IFRS 9 ledger reconciliation and SOX/ICOFR audit evidence; profile changes go through
   version control and the effective `parameters` are recorded in every report.
@@ -31,8 +53,11 @@ This repository is a compact, working answer to those questions:
   canonical `report_sha256` verifiable with one command, with its limits stated plainly
   (tamper-evident, not a signature).
 - **Operating model** — a TPM runbook for the T+0/T+1 batch gate, escalation, vendor
-  feed incidents and evidence retention, plus three ADRs that record *why* the
-  architecture is what it is.
+  feed incidents and evidence retention, plus four ADRs that record *why* the
+  architecture is what it is (including the Python → Java migration).
+- **Runs where Java runs** — one JDK 17+ runtime, no installable dependency tree and no
+  native/Python runtime assumptions: suitable for locked-down, Java-standardised
+  enterprise environments.
 
 | Regulatory profile (`configs/`) | Control it evidences | Defining setting |
 | --- | --- | --- |
@@ -40,7 +65,7 @@ This repository is a compact, working answer to those questions:
 | [`ifrs9_ledger_recon.json`](configs/ifrs9_ledger_recon.json) | IFRS 9 ledger-to-subledger reconciliation | `reconciliation_tolerance: "0.00"` (exact tie-out) |
 | [`internal_control_sox.json`](configs/internal_control_sox.json) | SOX/ICOFR internal-control audit evidence | tightened notional/net caps, `0.00` tolerance, 2-decimal scale |
 
-Deep dives: [`docs/ADR.md`](docs/ADR.md) (design decisions) ·
+Deep dives: [`docs/ADR.md`](docs/ADR.md) (design decisions incl. ADR-004 Java migration) ·
 [`docs/TPM_RUNBOOK.md`](docs/TPM_RUNBOOK.md) (operational gate runbook) ·
 [`configs/`](configs/) (regulatory profiles) ·
 [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) (formal specification).
@@ -67,8 +92,9 @@ recurring and expensive:
 
 - **Schema, type, domain, threshold and uniqueness checks** on a trade-level ledger and its
   aggregated summary, expressed as a **declarative rule registry** of 23 catalogued rules.
-- **Exact `decimal.Decimal` arithmetic everywhere** (50-digit working context, no binary
-  float for money, no rounding during checks) with a documented rounding policy.
+- **Exact `java.math.BigDecimal` arithmetic everywhere** (50-digit `MathContext`,
+  `ROUND_HALF_UP` policy, no binary float for money, no rounding during checks) with a
+  documented quantization helper.
 - **Ledger-to-summary reconciliation** per `(portfolio, currency)` group with an explicit
   tolerance and formal conservation invariants.
 - **External JSON configuration profiles** (`--config`) for thresholds, allow-lists and
@@ -77,8 +103,8 @@ recurring and expensive:
   generation timestamp (UTC), SHA-256 fingerprints of every input file, the full parameter
   set, rule-by-rule results, every finding with its row number, the list of error rows, and
   a deterministic **`report_sha256` integrity hash**.
-- **Report integrity verification** (`python3 -m regcheck --verify-report <path>`) that
-  detects tampering with any field of a stored `audit_report.json`.
+- **Report integrity verification** (`./regcheck --verify-report <path>`) that detects
+  tampering with any field of a stored `audit_report.json`.
 - **A machine-readable exit code** (`0` pass, `1` validation failure, `2` usage/input error)
   so the same check can run in CI pipelines and pre-submission gates.
 
@@ -114,39 +140,46 @@ See the full [rule reference](#rule-reference) for all 23 rules.
   (trade-level ledger)              (aggregated report)
             |                                   |
             v                                   v
-  +-------------------------------------------------------+
-  |  regcheck.models      exact Decimal context (prec=50),|
-  |                       ValidationConfig, Finding, data  |
-  |  regcheck.config      JSON profile loader (--config)   |
-  +-------------------------------------------------------+
+  +--------------------------------------------------------+
+  |  com.regcheck.model                                    |
+  |    Decimals (MathContext prec=50, HALF_UP),            |
+  |    ValidationConfig, Finding, DatasetMeta,             |
+  |    ValidationResult, Values (parsing helpers)          |
+  |  com.regcheck.config                                   |
+  |    ConfigLoader  JSON profile loader (--config)        |
+  |  com.regcheck.json                                     |
+  |    Json  reader + canonical/pretty writer (no deps)    |
+  +--------------------------------------------------------+
             |
             v
-  +-------------------------------------------------------+
-  |  regcheck.rules       declarative RULE_DEFINITIONS and |
-  |                       Rule / ReconciliationRule        |
-  |                       registry (23 rules)              |
-  +-------------------------------------------------------+
+  +--------------------------------------------------------+
+  |  com.regcheck.rules                                    |
+  |    RuleCatalog  23 RULE_DEFINITIONS + CHECK_GROUPS     |
+  |    Rule / DatasetRule / RowRule / ReconciliationRule   |
+  |    RuleRegistries  ordered rule registries             |
+  +--------------------------------------------------------+
             |
             v
-  +-------------------------------------------------------+
-  |  regcheck.validator                                    |
-  |    load_dataset()      read + SHA-256 + shape metadata |
-  |    validate_trades()   iterate registered trade rules  |
-  |    validate_summary()  iterate registered summary rules|
-  |    reconcile()         O(N+M) hash-map aggregation per  |
-  |                        (portfolio, currency) + compare |
-  +-------------------------------------------------------+
+  +--------------------------------------------------------+
+  |  com.regcheck.validator                                |
+  |    DatasetLoader / CsvReader                           |
+  |      read + UTF-8 + SHA-256 + shape metadata           |
+  |    Validator.validateTrades()   iterate trade rules    |
+  |    Validator.validateSummary()  iterate summary rules  |
+  |    Validator.reconcile()        O(N+M) hash-map        |
+  |      aggregation per (portfolio, currency) + compare   |
+  +--------------------------------------------------------+
             |  ValidationResult (findings, reconciliation,
             |                    parameters, fingerprints)
             v
-  +-------------------------------------------------------+
-  |  regcheck.report                                       |
-  |    build_report()      JSON structure + check summary  |
-  |                        + report_sha256 integrity hash  |
-  |    render_markdown()   human-readable audit report     |
-  |    write_reports()     audit_report.md + .json         |
-  |    verify_report_file() --verify-report verification   |
-  +-------------------------------------------------------+
+  +--------------------------------------------------------+
+  |  com.regcheck.report                                   |
+  |    Reports.buildReport()      JSON structure + check   |
+  |                               summary + report_sha256  |
+  |    Reports.renderMarkdown()   human-readable report    |
+  |    Reports.writeReports()     audit_report.md + .json  |
+  |    Reports.verifyReportFile() --verify-report verify   |
+  +--------------------------------------------------------+
             |
             v
   out/audit_report.md   out/audit_report.json   exit code 0 / 1 / 2
@@ -156,39 +189,53 @@ See the full [rule reference](#rule-reference) for all 23 rules.
 
 ```text
 reg-data-quality-checker/
-├── regcheck/
-│   ├── __init__.py        package version
-│   ├── __main__.py        python3 -m regcheck entry point
-│   ├── models.py          data contracts, ValidationConfig, exact-decimal policy
-│   ├── config.py          external JSON configuration profile loader (--config)
-│   ├── rules.py           declarative rule catalog + Rule-protocol implementations
-│   ├── validator.py       dataset loading, rule orchestration, reconciliation
-│   ├── report.py          audit report builder (Markdown + JSON) + integrity verify
-│   └── cli.py             argparse CLI and exit-code handling
+├── src/main/java/com/regcheck/
+│   ├── RegCheck.java        tool version (2.0.0)
+│   ├── Main.java            java -jar entry point
+│   ├── model/               data contracts, ValidationConfig, exact-decimal policy
+│   ├── config/              external JSON configuration profile loader (--config)
+│   ├── json/                minimal JSON reader/writer (canonical + pretty)
+│   ├── rules/               rule catalog + rule implementations + registries (23 rules)
+│   ├── validator/           dataset loading (CSV/JSON), rule orchestration, reconciliation
+│   ├── report/              audit report builder (Markdown + JSON) + integrity verify
+│   ├── cli/                 command-line parser and exit-code handling
+│   └── util/                path helpers
+├── src/test/java/com/regcheck/
+│   ├── TestSupport.java            shared fixtures / CLI helper
+│   ├── SampleAndSchemaTest.java    sample datasets + schema validation
+│   ├── TypeAndDomainTest.java      type/format + domain-code validation
+│   ├── ThresholdAndUniquenessTest.java
+│   ├── ReconciliationTest.java
+│   ├── InputFormatTest.java
+│   ├── ReportTest.java
+│   ├── CliTest.java
+│   ├── ConfigProfileTest.java
+│   ├── RegulatoryProfileTest.java
+│   ├── RuleEngineAndDecimalTest.java
+│   ├── ReportIntegrityTest.java
+│   └── PropertyBasedTest.java      permutation, conservation, tamper, fuzz
 ├── configs/
-│   ├── otc_trade_reporting.json   OTC derivatives trade reporting profile (strict domains)
-│   ├── ifrs9_ledger_recon.json    IFRS 9 ledger-to-subledger recon (0.00 tolerance)
-│   └── internal_control_sox.json  SOX/ICOFR audit evidence profile (tightened caps)
+│   ├── otc_trade_reporting.json    OTC derivatives trade reporting profile (strict domains)
+│   ├── ifrs9_ledger_recon.json     IFRS 9 ledger-to-subledger recon (0.00 tolerance)
+│   └── internal_control_sox.json   SOX/ICOFR audit evidence profile (tightened caps)
 ├── docs/
 │   ├── SPECIFICATION.md   formal spec: invariants, state machine, complexity, hash
-│   ├── ADR.md             architecture decision records (Decimal, stdlib, integrity)
+│   ├── ADR.md             architecture decision records (Decimal, stdlib, integrity, Java migration)
 │   └── TPM_RUNBOOK.md     T+0/T+1 batch gate, ERROR/WARNING triage, vendor incidents, evidence
 ├── benchmarks/
-│   ├── bench.py           synthetic 10k/100k-row throughput & scaling benchmark
-│   └── results.json       recorded benchmark results (Python 3.12, Linux x86_64)
+│   ├── Benchmark.java     synthetic 10k/100k-row throughput & scaling benchmark
+│   └── results.json       recorded benchmark results (Java 21, Linux amd64)
 ├── sample_data/
 │   ├── trades.csv         24 synthetic trades (clean pass case)
 │   ├── summary.csv        matching summary (7 portfolio/currency groups)
 │   └── failing/
 │       ├── trades.csv     20 synthetic trades with deliberate violations
 │       └── summary.csv    summary with deliberate count/notional/net mismatches
-├── tests/
-│   ├── test_validator.py  unit, report, config, integrity and CLI tests
-│   └── test_properties.py property-based + fuzz tests (permutation, conservation,
-│                          tamper detection, malformed-input fuzzing)
 ├── .github/workflows/
-│   └── ci.yml             GitHub Actions: tests + sample runs on Python 3.10-3.12
-├── pyproject.toml
+│   └── ci.yml             GitHub Actions: Maven tests + sample runs on Java 17 & 21, javac-only build
+├── pom.xml                Maven build (Java 17 release target, JUnit 5 test dependency)
+├── build.sh               javac-only build (jar + benchmark; optional test run)
+├── regcheck               CLI launcher script (uses out/ or target/ jar)
 ├── LICENSE
 └── README.md
 ```
@@ -197,47 +244,55 @@ reg-data-quality-checker/
 
 ## Quick start
 
-Requirements: Python 3.9 or newer (CI verifies 3.10, 3.11, and 3.12). Nothing to install.
+**Requirements:** JDK 17 or newer (CI verifies JDK 17 and JDK 21 on Temurin). No runtime
+dependencies to download.
 
 ```bash
 git clone https://github.com/sweric91/reg-data-quality-checker.git
 cd reg-data-quality-checker
 
+# 0) Build — javac only (no Maven needed), produces out/regcheck.jar
+./build.sh
+#    ...or with Maven: mvn -q package   (produces target/regcheck.jar)
+
 # 1) Clean sample: expect PASS and exit code 0
-python3 -m regcheck \
-  --trades sample_data/trades.csv \
+./regcheck --trades sample_data/trades.csv \
   --summary sample_data/summary.csv \
   --out-dir out/clean
 
 # 2) Failing sample: expect FAIL and exit code 1
-python3 -m regcheck \
-  --trades sample_data/failing/trades.csv \
+./regcheck --trades sample_data/failing/trades.csv \
   --summary sample_data/failing/summary.csv \
   --out-dir out/failing
 
 # 3) With a shipped regulatory configuration profile (or any JSON profile)
-python3 -m regcheck \
-  --trades sample_data/trades.csv \
+./regcheck --trades sample_data/trades.csv \
   --summary sample_data/summary.csv \
   --config configs/otc_trade_reporting.json \
   --out-dir out/clean
 
 # 4) Verify the integrity hash of a generated report (exit 0 valid / 1 tampered)
-python3 -m regcheck --verify-report out/clean/audit_report.json
+./regcheck --verify-report out/clean/audit_report.json
 
-# 5) Unit + property-based tests
-python3 -m unittest discover -s tests -v
+# 5) Unit + property-based tests (JUnit 5, 125 tests)
+mvn verify
+#    ...or without Maven (needs the JUnit console launcher jar):
+JUNIT_JAR=/path/to/junit-platform-console-standalone-1.11.4.jar ./build.sh test
 
 # 6) Synthetic performance benchmark (10,000 and 100,000 rows)
-python3 benchmarks/bench.py
+java -cp out/classes:out/bench-classes Benchmark
 ```
 
-Optional editable install (exposes the `regcheck` console script):
+You can also run the jar directly without the launcher:
 
 ```bash
-pip install -e .
-regcheck --trades sample_data/trades.csv --summary sample_data/summary.csv --out-dir out/
+java -jar out/regcheck.jar --trades sample_data/trades.csv --summary sample_data/summary.csv --out-dir out/
+# or, after Maven build:
+java -jar target/regcheck.jar --trades sample_data/trades.csv --summary sample_data/summary.csv --out-dir out/
 ```
+
+`--input`, `--recon` and `--output` are accepted as aliases of `--trades`, `--summary` and
+`--out-dir`.
 
 ### Input contracts
 
@@ -284,21 +339,22 @@ JSON inputs are arrays of objects, for example:
 ```
 
 Decimal values should be passed as strings in JSON to avoid binary floating-point
-rounding; numbers are also accepted and parsed as decimals from their text form.
+rounding; numbers are also accepted and parsed exactly as `BigDecimal` from their text form.
 
 ---
 
 ## CLI reference
 
 ```text
-python3 -m regcheck --trades PATH --summary PATH [options]
+./regcheck --trades PATH --summary PATH [options]
+java -jar out/regcheck.jar --trades PATH --summary PATH [options]
 ```
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--trades PATH` | required* | Trade-level ledger dataset (`.csv` or `.json`) |
-| `--summary PATH` | required* | Aggregated summary dataset (`.csv` or `.json`) |
-| `--out-dir DIR` | `out` | Output directory for `audit_report.md` and `audit_report.json` |
+| `--trades PATH` (alias `--input`) | required* | Trade-level ledger dataset (`.csv` or `.json`) |
+| `--summary PATH` (alias `--recon`) | required* | Aggregated summary dataset (`.csv` or `.json`) |
+| `--out-dir DIR` (alias `--output`) | `out` | Output directory for `audit_report.md` and `audit_report.json` |
 | `--config PATH` | none | JSON configuration profile (thresholds, allow-lists, tolerance); CLI flags override it |
 | `--verify-report PATH` | none | Verify the `report_sha256` of an existing `audit_report.json` and exit (no validation run) |
 | `--date-from YYYY-MM-DD` | `2020-01-01` | Earliest allowed `trade_date` (inclusive) |
@@ -315,7 +371,8 @@ python3 -m regcheck --trades PATH --summary PATH [options]
 | `--fail-on-warning` | off | Treat `PASS_WITH_WARNINGS` as exit code `1` |
 | `--timestamp ISO-8601` | current UTC time | Override the report timestamp for reproducible reports |
 | `--quiet` | off | Suppress the console summary |
-| `--version` | | Print the version |
+| `--version` | | Print the version (`regcheck 2.0.0`) |
+| `-h, --help` | | Print usage and exit |
 
 \* `--trades` and `--summary` are required only for a validation run; `--verify-report`
 is a standalone mode that needs neither.
@@ -364,8 +421,8 @@ defaults  <  --config profile  <  explicit CLI flags
 }
 ```
 
-Decimal values may be JSON strings or numbers (numbers are decoded directly to
-`Decimal`). Unknown keys, wrong types, non-finite decimals, empty allow-lists and
+Decimal values may be JSON strings or numbers (numbers are decoded directly to exact
+`BigDecimal`). Unknown keys, wrong types, non-finite decimals, empty allow-lists and
 inconsistent ranges are rejected with exit code `2`. The effective configuration is
 recorded in the report's `parameters` block.
 
@@ -382,7 +439,7 @@ passes the clean sample and blocks the failing sample:
 | [`configs/internal_control_sox.json`](configs/internal_control_sox.json) | SOX/ICOFR internal-control audit evidence: tightened thresholds and exact tie-out | notional `10,000.00 – 8,000,000,000.00`; `max_abs_net_amount 25,000,000.00`; tolerance `0.00`; `max_decimal_places 2` |
 
 ```bash
-python3 -m regcheck --trades trades.csv --summary summary.csv \
+./regcheck --trades trades.csv --summary summary.csv \
   --config configs/ifrs9_ledger_recon.json --out-dir out/ifrs9
 ```
 
@@ -404,16 +461,16 @@ changes the digest. Formatting/key-order changes in the file do not.
 
 ```bash
 # Verify a report: exit 0 = VALID, 1 = INVALID/tampered, 2 = unreadable
-python3 -m regcheck --verify-report out/clean/audit_report.json
+./regcheck --verify-report out/clean/audit_report.json
 ```
 
 ```text
-regcheck 1.2.0 - report integrity verification
+regcheck 2.0.0 - report integrity verification
 Report: out/clean/audit_report.json
-Tool: regcheck 1.2.0 (report schema v1.1)
+Tool: regcheck 2.0.0 (report schema v1.1)
 Reported overall status: PASS
-Stored report_sha256:   d6bf4506e600d4b381081c58cab659ff3e131483b024d6b415c7866304c28097
-Computed report_sha256: d6bf4506e600d4b381081c58cab659ff3e131483b024d6b415c7866304c28097
+Stored report_sha256:   a792e0bb22fd6242c03a29a36a5660c8bc76e916e8f51a8372ff2c5916b169b7
+Computed report_sha256: a792e0bb22fd6242c03a29a36a5660c8bc76e916e8f51a8372ff2c5916b169b7
 Integrity: VALID - report payload matches its SHA-256 integrity hash
 
 Input fingerprint cross-check (informational; does not change report_sha256 validity):
@@ -426,37 +483,46 @@ modification of a stored report, but an actor who edits the report *and* recompu
 the hash can produce a self-consistent file. For non-repudiation, sign the digest
 externally (HMAC/KMS key or detached signature).
 
+The canonical JSON writer in `com.regcheck.json.Json` reproduces the exact byte layout
+used for hashing (sorted keys, compact separators, UTF-8, Python-`json`-compatible string
+escaping) so existing Python-generated reports remain verifiable: the Java CLI verified
+reports produced by the previous tool version byte-for-byte during the migration.
+
 ---
 
 ## Exact decimal arithmetic
 
-All monetary values, thresholds and reconciliation sums use `decimal.Decimal`;
-no binary `float` is involved:
+All monetary values, thresholds and reconciliation sums use `java.math.BigDecimal`;
+no binary `float`/`double` is involved:
 
-- CSV values parse from their exact text; JSON numbers are decoded with
-  `parse_float=Decimal`; programmatic Python floats convert through `Decimal(str(x))`.
-- Every validation/reconciliation run executes inside `DECIMAL_CONTEXT =
-  Context(prec=50, rounding=ROUND_HALF_UP)`, so realistic portfolio sums are exact
-  with no intermediate rounding.
-- Checks compare exact decimals; nothing is quantized before comparison.
-  `ROUND_HALF_UP` is the declared policy for explicit quantization
-  (`regcheck.models.quantize_decimal`).
-- Reports serialize decimals as plain base-10 strings (`format(value, "f")`),
+- CSV values parse from their exact text; JSON fractional numbers are decoded directly
+  to `BigDecimal` (literal scale preserved); programmatic doubles convert through
+  `BigDecimal.valueOf(x)` (their shortest decimal string form).
+- Every validation/reconciliation run applies `Decimals.CONTEXT =
+  MathContext(50, RoundingMode.HALF_UP)`, so realistic portfolio sums are exact with no
+  intermediate rounding.
+- Checks compare exact decimals; nothing is quantized before comparison. `HALF_UP` is the
+  declared policy for explicit quantization (`Decimals.quantizeDecimal`).
+- Reports serialize decimals as plain base-10 strings (`BigDecimal.toPlainString()`),
   never scientific notation.
+
+> Note: `BigDecimal` has no signed zero, so an input literal `-0.00` is normalized to
+> `0.00` in findings (the Python implementation printed `-0.00`). This is documented in
+> ADR-004; it does not affect validation decisions.
 
 ---
 
 ## Declarative rule engine
 
-All 23 rules live in `regcheck/rules.py` as `RuleDefinition` metadata plus rule objects
-implementing a structural `Rule` protocol (`rule_ids` + `evaluate(context)`) or
-`ReconciliationRule` protocol (`evaluate_group(context)`). The validator orchestrates
-typed contexts (`DatasetContext`, `RowContext`, `GroupReconciliationContext`) and
-iterates ordered registries (`TRADE_DATASET_RULES`, `TRADE_ROW_RULES`,
-`SUMMARY_DATASET_RULES`, `SUMMARY_ROW_RULES`, `RECONCILIATION_RULES`). At import time
-the registry is checked against the catalog: every rule id must be implemented and no
-rule may emit an undeclared id. Adding a rule means declaring it in
-`RULE_DEFINITIONS`, implementing the protocol, and adding it to a registry.
+All 23 rules live in `com.regcheck.rules.RuleCatalog` as `RuleDefinition` metadata plus
+rule classes implementing `DatasetRule` / `RowRule` (`ruleIds()` + `evaluate(context)`)
+or `ReconciliationRule` (`evaluateGroup(context)`). `Validator` orchestrates typed
+contexts (`DatasetContext`, `RowContext`, `GroupReconciliationContext`) and iterates
+ordered registries (`TRADE_DATASET_RULES`, `TRADE_ROW_RULES`, `SUMMARY_DATASET_RULES`,
+`SUMMARY_ROW_RULES`, `RECONCILIATION_RULES`) held in `RuleRegistries`. In the static
+initializer the registry is checked against the catalog: every rule id must be implemented
+and no rule may emit an undeclared id. Adding a rule means declaring it in
+`RULE_DEFINITIONS`, implementing the interface, and adding it to a registry.
 
 ---
 
@@ -465,7 +531,7 @@ rule may emit an undeclared id. Adding a rule means declaring it in
 Console output for the clean sample:
 
 ```text
-regcheck 1.2.0 - regulatory reporting data quality check
+regcheck 2.0.0 - regulatory reporting data quality check
 Overall status: PASS (errors: 0, warnings: 0)
 
 Inputs
@@ -476,8 +542,11 @@ Inputs
 Reports
   out/clean/audit_report.md
   out/clean/audit_report.json
-  report_sha256: d6bf4506e600d4b381081c58cab659ff3e131483b024d6b415c7866304c28097
+  report_sha256: a792e0bb22fd6242c03a29a36a5660c8bc76e916e8f51a8372ff2c5916b169b7
 ```
+
+(The hash shown is for `--timestamp 2026-12-18T12:00:00Z`; without a fixed timestamp the
+`generated_at_utc` field — and therefore the hash — changes with the run time.)
 
 Excerpt from `audit_report.md` for the failing sample:
 
@@ -485,8 +554,8 @@ Excerpt from `audit_report.md` for the failing sample:
 # Regulatory Data Quality Audit Report
 
 - **Overall status:** `FAIL`
-- **Generated (UTC):** `2026-12-18T12:43:33Z`
-- **Tool:** `regcheck 1.2.0` (report schema v1.1)
+- **Generated (UTC):** `2026-12-18T12:00:00Z`
+- **Tool:** `regcheck 2.0.0` (report schema v1.1)
 - **Summary:** 16 error(s), 1 warning(s) across 26 data row(s), 23 rules evaluated
 
 ## 1. Inputs and Integrity Fingerprints
@@ -524,7 +593,7 @@ Excerpt from `audit_report.md` for the failing sample:
 | `counts` | Error/warning counts, datasets, rows evaluated, rules evaluated, findings total |
 | `parameters` | Every threshold and allow-list used for the run |
 | `inputs[]` | Per dataset: `dataset`, `path`, `format`, `sha256`, `size_bytes`, `row_count`, `columns` |
-| `checks[]` | Per check group: `id`, `title`, `rules_evaluated`, `errors`, `warnings`, `status` |
+| `checks[]` | Per check group: `id`, `title`, `rules_evaluated`, `rules`, `errors`, `warnings`, `status` |
 | `findings[]` | `severity`, `rule`, `check`, `dataset`, `row`, `field`, `value`, `message` |
 | `error_rows` | Sorted row numbers with `ERROR` findings, per dataset (`trades`, `summary`) |
 | `reconciliation` | `status`, `tolerance`, `totals`, and per-group `groups[]` detail |
@@ -538,9 +607,9 @@ row 1. Dataset-level findings (for example a missing column) carry `row: null`.
 
 ## Rule reference
 
-All 23 rules are defined in one catalog in `regcheck/rules.py`; the report's check
-summary and the import-time registry consistency check are generated from the same
-catalog.
+All 23 rules are defined in one catalog in `src/main/java/com/regcheck/rules/RuleCatalog.java`;
+the report's check summary and the static registry consistency check are generated from the
+same catalog.
 
 | Rule | Check group | Severity | Description |
 | --- | --- | --- | --- |
@@ -628,20 +697,25 @@ Both datasets are entirely fictional and were generated for this repository.
 
 ## Performance benchmark
 
-`benchmarks/bench.py` generates deterministic clean synthetic datasets (seed
-`20261218`) and measures `validate()` end-to-end (CSV load + SHA-256 + rules +
-reconciliation) plus `build_report()`. Recorded results (Python 3.12.16, Linux
-x86_64, 3 repeats, median; see `benchmarks/results.json`):
+`benchmarks/Benchmark.java` generates deterministic clean synthetic datasets (seed
+`20261218`) and measures `Validator.validate()` end-to-end (CSV load + SHA-256 + rules +
+reconciliation) plus `Reports.buildReport()`. Recorded results (Java 21.0.13.1 Temurin,
+Linux amd64, 3 repeats, median; see `benchmarks/results.json`):
 
-| Trades rows | Summary groups | validate median (s) | validate min (s) | report median (s) | Trades/sec | Scaling vs 10k | Peak traced memory (MB) |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 10,000 | 9 | 0.1443 | 0.1403 | 0.0003 | 69,317 | 1.00x | 11.5 |
-| 100,000 | 9 | 1.6013 | 1.5656 | 0.0003 | 62,448 | 11.10x | 117.9 |
+| Trades rows | Summary groups | validate median (s) | validate min (s) | report median (s) | Total median (s) | Trades/sec | Scaling vs 10k | Allocated MB/run |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10,000 | 9 | 0.1512 | 0.1140 | 0.0011 | 0.1560 | 66,128 | 1.00x | 53.8 |
+| 100,000 | 9 | 0.5417 | 0.5115 | 0.0007 | 0.5425 | 184,618 | 3.58x | 536.2 |
 
-10× rows → 11.10× validate time (ratio-to-linear 1.11), consistent with the
-`O(N + M)` streaming/hash-map reconciliation described in
-[`docs/SPECIFICATION.md`](docs/SPECIFICATION.md). Timings are hardware-dependent;
-run `python3 benchmarks/bench.py` to reproduce on your machine.
+10× rows → 3.58× validate time (ratio-to-linear 0.36), consistent with the
+`O(N + M)` hash-map reconciliation described in
+[`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) (the larger size benefits from JIT
+warm-up). Timings are hardware-dependent; rebuild and run
+`java -cp out/classes:out/bench-classes Benchmark` to reproduce on your machine.
+
+For reference, the previous Python 3.12 implementation measured 1.6013 s median validate
+time for 100,000 rows on its recorded machine; the Java run above is ≈3× faster on the
+same workload shape (different host, so treat as directional).
 
 ---
 
@@ -650,30 +724,34 @@ run `python3 benchmarks/bench.py` to reproduce on your machine.
 `.github/workflows/ci.yml` runs on every push to `main`, pull request, and manual
 dispatch:
 
-- Matrix: Python `3.10`, `3.11`, `3.12` on `ubuntu-latest`.
-- `python -m unittest discover -s tests -v` must pass — 125 unittest cases in total
-  (112 in `tests/test_validator.py` + 13 property/fuzz tests in
-  `tests/test_properties.py`).
-- The clean sample must exit `0`; the failing sample must exit `1` (asserted by the
-  workflow).
-- Both audit report sets are uploaded as workflow artifacts.
+- **Test matrix:** Java `17` and `21` (Temurin) on `ubuntu-latest`.
+  - `mvn -B -ntp verify` must pass — 125 JUnit 5 tests in total across 12 test classes
+    (unit, schema/type/domain/threshold/uniqueness/reconciliation, config profiles,
+    regulatory profiles, report, report integrity, CLI, and property/fuzz tests).
+  - The clean sample must exit `0`; the failing sample must exit `1` (asserted by the
+    workflow); the OTC profile run must exit `0`.
+  - `--verify-report` must exit `0` for untampered reports and `1` for a tampered copy.
+  - Audit reports are uploaded as workflow artifacts.
+- **javac-only job:** JDK 17, `./build.sh` (no Maven), `./regcheck --version`, clean
+  sample run and `--verify-report` — proving the zero-build-tool path works.
 
-Known limitations of CI coverage: outcomes are verified on Linux only. The package targets
-Python 3.9+, but the matrix starts at 3.10 because GitHub's hosted `ubuntu-latest` runner no
-longer ships a Python 3.9 build; Python 3.13+ is not yet in the matrix either.
+Known limitations of CI coverage: outcomes are verified on Linux only. The code targets
+Java 17 bytecode/APIs (`--release 17`) and is exercised on JDK 17 and 21; newer JDKs are
+not yet in the matrix.
 
 ---
 
 ## Design decisions
 
-- **Standard library only.** No install step, no supply-chain surface, runs anywhere
-  Python 3 is available (including locked-down corporate environments).
-- **Exact decimal arithmetic.** All amounts are parsed and summed as `Decimal` inside a
-  50-digit `DECIMAL_CONTEXT`, never binary floating point; JSON numbers are decoded
-  directly into `Decimal`; rounding occurs only through an explicit policy helper.
-- **Declarative rule registry.** Every rule is a catalogued object behind a `Rule` /
-  `ReconciliationRule` protocol; the orchestrator has no per-rule branches and the
-  registry is verified against the catalog at import time.
+- **JDK standard library only at runtime.** No install step, no runtime supply-chain
+  surface, runs anywhere a JDK 17+ is available (including locked-down corporate
+  environments). JUnit 5 is a test-scope dependency only.
+- **Exact decimal arithmetic.** All amounts are parsed and summed as `BigDecimal` inside a
+  50-digit `MathContext`, never binary floating point; JSON numbers are decoded directly
+  into `BigDecimal`; rounding occurs only through an explicit policy helper.
+- **Declarative rule registry.** Every rule is a catalogued object behind `DatasetRule` /
+  `RowRule` / `ReconciliationRule` interfaces; the orchestrator has no per-rule branches
+  and the registry is verified against the catalog in a static initializer.
 - **Strict, explicit formats.** Dates must be `YYYY-MM-DD`; currency and status codes are
   matched exactly against allow-lists (no implicit case folding).
 - **Deterministic output.** Findings are sorted by dataset, row, rule, and field; groups
@@ -686,12 +764,12 @@ longer ships a Python 3.9 build; Python 3.13+ is not yet in the matrix either.
   declared once and shared by the validator, the report, and this documentation.
 - **Formal specification + property tests.** Conservation invariants, state transitions
   and complexity are written in `docs/SPECIFICATION.md` and exercised by randomized
-  property tests in `tests/test_properties.py`.
-- **Documented decisions and operating model.** The three load-bearing choices (exact
-  `Decimal`, zero-dependency stdlib architecture, SHA-256 integrity evidence vs PKI
-  signatures) are recorded in [`docs/ADR.md`](docs/ADR.md); the T+0/T+1 gate, triage,
-  vendor incident and evidence-retention procedures are in
-  [`docs/TPM_RUNBOOK.md`](docs/TPM_RUNBOOK.md).
+  property tests in `src/test/java/com/regcheck/PropertyBasedTest.java`.
+- **Documented decisions and operating model.** The load-bearing choices (exact
+  `BigDecimal`, zero-dependency standard-library architecture, SHA-256 integrity evidence
+  vs PKI signatures, and the Python → Java migration) are recorded in
+  [`docs/ADR.md`](docs/ADR.md); the T+0/T+1 gate, triage, vendor incident and
+  evidence-retention procedures are in [`docs/TPM_RUNBOOK.md`](docs/TPM_RUNBOOK.md).
 
 ---
 
@@ -713,6 +791,10 @@ longer ships a Python 3.9 build; Python 3.13+ is not yet in the matrix either.
   an actor who edits a report and recomputes the hash yields a self-consistent file.
   Sign the digest externally (HMAC/KMS key or detached signature) when non-repudiation is
   required.
+- `BigDecimal` has no signed zero: `-0.00` is normalized to `0.00` (the Python version
+  preserved the sign in findings). Validation decisions are identical.
+- JSON dataset parsing is strict RFC 8259 JSON (plus `NaN`/`Infinity` literals accepted
+  for parity with Python's `json` module); comments and trailing commas are rejected.
 
 ---
 
