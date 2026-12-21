@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Launcher for the Java regcheck CLI.
-# Build first with ./build.sh (javac) or mvn -q package (Maven).
+# Build first with ./build.sh (javac --release 25) or mvn -q package (Maven).
+# Runtime requirements: Java 25 or newer (JDK standard library only).
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -f "$DIR/out/regcheck.jar" ]; then

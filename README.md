@@ -2,17 +2,18 @@
 
 [![CI](https://github.com/sweric91/reg-data-quality-checker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sweric91/reg-data-quality-checker/actions/workflows/ci.yml)
 
-Lightweight **Java 17+** validation & audit-trail toolkit for regulatory reporting datasets
+Lightweight **Java 25+** validation & audit-trail toolkit for regulatory reporting datasets
 (schema, threshold, reconciliation, and audit report).
 
 JDK standard library only at runtime. No third-party runtime dependencies. Tests use JUnit 5
 (test scope only). Build with `javac` alone (`./build.sh`) or with Maven (`pom.xml`).
 
-> **v2.0.0 — Java edition.** The tool was rebuilt from Python 3 to Java 17+ while keeping
-> the exact CLI contract, the 23-rule catalog, the three regulatory profiles, the report
-> schema (`1.1`) and the `report_sha256` integrity scheme. The migration is recorded in
-> [`docs/ADR.md`](docs/ADR.md) (ADR-004); the repository URL and all existing links are
-> unchanged.
+> **v2.1.0 — Java 25 (LTS) edition.** The tool was rebuilt from Python 3 to Java in
+> v2.0.0 and moved to **Java 25 (LTS)** (release target 25, CI on Temurin 25) in v2.1.0,
+> keeping the exact CLI contract, the 23-rule catalog, the three regulatory profiles, the
+> report schema (`1.1`) and the `report_sha256` integrity scheme. The history is recorded
+> in [`docs/ADR.md`](docs/ADR.md) (ADR-004 Python → Java migration, ADR-005 Java 17 → 25
+> upgrade); the repository URL and all existing links are unchanged.
 
 ---
 
@@ -21,10 +22,10 @@ JDK standard library only at runtime. No third-party runtime dependencies. Tests
 | What | Where |
 | --- | --- |
 | Purpose | Control-check a trade-level ledger against its aggregated summary and produce tamper-evident audit evidence |
-| Implementation | Java 17+ (compatible with JDK 21), `com.regcheck.*` packages, JDK standard library only at runtime |
+| Implementation | Java 25+ (LTS; release target 25, CI on Temurin 25), `com.regcheck.*` packages, JDK standard library only at runtime |
 | Rules | 23 catalogued rules in 6 check groups (schema, type, domain, threshold, uniqueness, reconciliation) |
 | Profiles | 3 effective-dated JSON profiles: `configs/otc_trade_reporting.json`, `configs/ifrs9_ledger_recon.json`, `configs/internal_control_sox.json` |
-| Tests | 125 JUnit 5 tests (unit, CLI, report, integrity, profile, property/fuzz), CI matrix Java 17 & 21 |
+| Tests | 125 JUnit 5 tests (unit, CLI, report, integrity, profile, property/fuzz), CI on Java 25 (Temurin) |
 | Evidence | `audit_report.json` (schema v1.1) + `audit_report.md`, input SHA-256 fingerprints, canonical `report_sha256` |
 | Exit codes | `0` pass / valid report · `1` validation failure or tampered report · `2` usage or input error |
 
@@ -53,9 +54,9 @@ This repository is a compact, working answer to those questions:
   canonical `report_sha256` verifiable with one command, with its limits stated plainly
   (tamper-evident, not a signature).
 - **Operating model** — a TPM runbook for the T+0/T+1 batch gate, escalation, vendor
-  feed incidents and evidence retention, plus four ADRs that record *why* the
-  architecture is what it is (including the Python → Java migration).
-- **Runs where Java runs** — one JDK 17+ runtime, no installable dependency tree and no
+  feed incidents and evidence retention, plus five ADRs that record *why* the
+  architecture is what it is (including the Python → Java migration and the Java 25 upgrade).
+- **Runs where Java runs** — one JDK 25+ runtime, no installable dependency tree and no
   native/Python runtime assumptions: suitable for locked-down, Java-standardised
   enterprise environments.
 
@@ -65,7 +66,7 @@ This repository is a compact, working answer to those questions:
 | [`ifrs9_ledger_recon.json`](configs/ifrs9_ledger_recon.json) | IFRS 9 ledger-to-subledger reconciliation | `reconciliation_tolerance: "0.00"` (exact tie-out) |
 | [`internal_control_sox.json`](configs/internal_control_sox.json) | SOX/ICOFR internal-control audit evidence | tightened notional/net caps, `0.00` tolerance, 2-decimal scale |
 
-Deep dives: [`docs/ADR.md`](docs/ADR.md) (design decisions incl. ADR-004 Java migration) ·
+Deep dives: [`docs/ADR.md`](docs/ADR.md) (design decisions incl. ADR-004 Java migration and ADR-005 Java 25 upgrade) ·
 [`docs/TPM_RUNBOOK.md`](docs/TPM_RUNBOOK.md) (operational gate runbook) ·
 [`configs/`](configs/) (regulatory profiles) ·
 [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) (formal specification).
@@ -190,7 +191,7 @@ See the full [rule reference](#rule-reference) for all 23 rules.
 ```text
 reg-data-quality-checker/
 ├── src/main/java/com/regcheck/
-│   ├── RegCheck.java        tool version (2.0.0)
+│   ├── RegCheck.java        tool version (2.1.0)
 │   ├── Main.java            java -jar entry point
 │   ├── model/               data contracts, ValidationConfig, exact-decimal policy
 │   ├── config/              external JSON configuration profile loader (--config)
@@ -224,7 +225,7 @@ reg-data-quality-checker/
 │   └── TPM_RUNBOOK.md     T+0/T+1 batch gate, ERROR/WARNING triage, vendor incidents, evidence
 ├── benchmarks/
 │   ├── Benchmark.java     synthetic 10k/100k-row throughput & scaling benchmark
-│   └── results.json       recorded benchmark results (Java 21, Linux amd64)
+│   └── results.json       recorded benchmark results (Java 25, Linux amd64)
 ├── sample_data/
 │   ├── trades.csv         24 synthetic trades (clean pass case)
 │   ├── summary.csv        matching summary (7 portfolio/currency groups)
@@ -232,8 +233,8 @@ reg-data-quality-checker/
 │       ├── trades.csv     20 synthetic trades with deliberate violations
 │       └── summary.csv    summary with deliberate count/notional/net mismatches
 ├── .github/workflows/
-│   └── ci.yml             GitHub Actions: Maven tests + sample runs on Java 17 & 21, javac-only build
-├── pom.xml                Maven build (Java 17 release target, JUnit 5 test dependency)
+│   └── ci.yml             GitHub Actions: Maven tests + sample runs on Java 25, javac-only build
+├── pom.xml                Maven build (Java 25 release target, JUnit 5 test dependency)
 ├── build.sh               javac-only build (jar + benchmark; optional test run)
 ├── regcheck               CLI launcher script (uses out/ or target/ jar)
 ├── LICENSE
@@ -244,7 +245,7 @@ reg-data-quality-checker/
 
 ## Quick start
 
-**Requirements:** JDK 17 or newer (CI verifies JDK 17 and JDK 21 on Temurin). No runtime
+**Requirements:** JDK 25 or newer (CI verifies JDK 25 LTS on Temurin). No runtime
 dependencies to download.
 
 ```bash
@@ -371,7 +372,7 @@ java -jar out/regcheck.jar --trades PATH --summary PATH [options]
 | `--fail-on-warning` | off | Treat `PASS_WITH_WARNINGS` as exit code `1` |
 | `--timestamp ISO-8601` | current UTC time | Override the report timestamp for reproducible reports |
 | `--quiet` | off | Suppress the console summary |
-| `--version` | | Print the version (`regcheck 2.0.0`) |
+| `--version` | | Print the version (`regcheck 2.1.0`) |
 | `-h, --help` | | Print usage and exit |
 
 \* `--trades` and `--summary` are required only for a validation run; `--verify-report`
@@ -465,12 +466,12 @@ changes the digest. Formatting/key-order changes in the file do not.
 ```
 
 ```text
-regcheck 2.0.0 - report integrity verification
+regcheck 2.1.0 - report integrity verification
 Report: out/clean/audit_report.json
-Tool: regcheck 2.0.0 (report schema v1.1)
+Tool: regcheck 2.1.0 (report schema v1.1)
 Reported overall status: PASS
-Stored report_sha256:   a792e0bb22fd6242c03a29a36a5660c8bc76e916e8f51a8372ff2c5916b169b7
-Computed report_sha256: a792e0bb22fd6242c03a29a36a5660c8bc76e916e8f51a8372ff2c5916b169b7
+Stored report_sha256:   17fc69c537d128f2ebdab0bfe7194f66f5dd601d3d054f77ba541baf8c2b0fc6
+Computed report_sha256: 17fc69c537d128f2ebdab0bfe7194f66f5dd601d3d054f77ba541baf8c2b0fc6
 Integrity: VALID - report payload matches its SHA-256 integrity hash
 
 Input fingerprint cross-check (informational; does not change report_sha256 validity):
@@ -508,7 +509,7 @@ no binary `float`/`double` is involved:
 
 > Note: `BigDecimal` has no signed zero, so an input literal `-0.00` is normalized to
 > `0.00` in findings (the Python implementation printed `-0.00`). This is documented in
-> ADR-004; it does not affect validation decisions.
+> ADR-004 / ADR-005; it does not affect validation decisions.
 
 ---
 
@@ -531,7 +532,7 @@ and no rule may emit an undeclared id. Adding a rule means declaring it in
 Console output for the clean sample:
 
 ```text
-regcheck 2.0.0 - regulatory reporting data quality check
+regcheck 2.1.0 - regulatory reporting data quality check
 Overall status: PASS (errors: 0, warnings: 0)
 
 Inputs
@@ -542,7 +543,7 @@ Inputs
 Reports
   out/clean/audit_report.md
   out/clean/audit_report.json
-  report_sha256: a792e0bb22fd6242c03a29a36a5660c8bc76e916e8f51a8372ff2c5916b169b7
+  report_sha256: 17fc69c537d128f2ebdab0bfe7194f66f5dd601d3d054f77ba541baf8c2b0fc6
 ```
 
 (The hash shown is for `--timestamp 2026-12-18T12:00:00Z`; without a fixed timestamp the
@@ -555,7 +556,7 @@ Excerpt from `audit_report.md` for the failing sample:
 
 - **Overall status:** `FAIL`
 - **Generated (UTC):** `2026-12-18T12:00:00Z`
-- **Tool:** `regcheck 2.0.0` (report schema v1.1)
+- **Tool:** `regcheck 2.1.0` (report schema v1.1)
 - **Summary:** 16 error(s), 1 warning(s) across 26 data row(s), 23 rules evaluated
 
 ## 1. Inputs and Integrity Fingerprints
@@ -699,15 +700,15 @@ Both datasets are entirely fictional and were generated for this repository.
 
 `benchmarks/Benchmark.java` generates deterministic clean synthetic datasets (seed
 `20261218`) and measures `Validator.validate()` end-to-end (CSV load + SHA-256 + rules +
-reconciliation) plus `Reports.buildReport()`. Recorded results (Java 21.0.13.1 Temurin,
+reconciliation) plus `Reports.buildReport()`. Recorded results (Java 25.0.5.1 Temurin,
 Linux amd64, 3 repeats, median; see `benchmarks/results.json`):
 
 | Trades rows | Summary groups | validate median (s) | validate min (s) | report median (s) | Total median (s) | Trades/sec | Scaling vs 10k | Allocated MB/run |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10,000 | 9 | 0.1512 | 0.1140 | 0.0011 | 0.1560 | 66,128 | 1.00x | 53.8 |
-| 100,000 | 9 | 0.5417 | 0.5115 | 0.0007 | 0.5425 | 184,618 | 3.58x | 536.2 |
+| 10,000 | 9 | 0.0917 | 0.0847 | 0.0011 | 0.0963 | 109,103 | 1.00x | 49.3 |
+| 100,000 | 9 | 0.4863 | 0.3937 | 0.0008 | 0.4870 | 205,644 | 5.31x | 488.2 |
 
-10× rows → 3.58× validate time (ratio-to-linear 0.36), consistent with the
+10× rows → 5.31× validate time (ratio-to-linear 0.53), consistent with the
 `O(N + M)` hash-map reconciliation described in
 [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) (the larger size benefits from JIT
 warm-up). Timings are hardware-dependent; rebuild and run
@@ -724,7 +725,7 @@ same workload shape (different host, so treat as directional).
 `.github/workflows/ci.yml` runs on every push to `main`, pull request, and manual
 dispatch:
 
-- **Test matrix:** Java `17` and `21` (Temurin) on `ubuntu-latest`.
+- **Test matrix:** Java `25` (Temurin) on `ubuntu-latest`.
   - `mvn -B -ntp verify` must pass — 125 JUnit 5 tests in total across 12 test classes
     (unit, schema/type/domain/threshold/uniqueness/reconciliation, config profiles,
     regulatory profiles, report, report integrity, CLI, and property/fuzz tests).
@@ -732,19 +733,19 @@ dispatch:
     workflow); the OTC profile run must exit `0`.
   - `--verify-report` must exit `0` for untampered reports and `1` for a tampered copy.
   - Audit reports are uploaded as workflow artifacts.
-- **javac-only job:** JDK 17, `./build.sh` (no Maven), `./regcheck --version`, clean
+- **javac-only job:** JDK 25, `./build.sh` (no Maven), `./regcheck --version`, clean
   sample run and `--verify-report` — proving the zero-build-tool path works.
 
 Known limitations of CI coverage: outcomes are verified on Linux only. The code targets
-Java 17 bytecode/APIs (`--release 17`) and is exercised on JDK 17 and 21; newer JDKs are
-not yet in the matrix.
+Java 25 bytecode/APIs (`--release 25`) and is exercised on JDK 25 (Temurin); older JDKs
+(17, 21) are not in the matrix.
 
 ---
 
 ## Design decisions
 
 - **JDK standard library only at runtime.** No install step, no runtime supply-chain
-  surface, runs anywhere a JDK 17+ is available (including locked-down corporate
+  surface, runs anywhere a JDK 25+ is available (including locked-down corporate
   environments). JUnit 5 is a test-scope dependency only.
 - **Exact decimal arithmetic.** All amounts are parsed and summed as `BigDecimal` inside a
   50-digit `MathContext`, never binary floating point; JSON numbers are decoded directly

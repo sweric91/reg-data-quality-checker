@@ -9,7 +9,7 @@ evidence).
 how findings are triaged (`ERROR` vs `WARNING`), how upstream/vendor feed failures are
 handled, and what evidence is retained for audit.
 
-> The command syntax, exit codes and rule ids in this runbook match regcheck 2.0.0 (Java edition).
+> The command syntax, exit codes and rule ids in this runbook match regcheck 2.1.0 (Java edition, Java 25 LTS).
 > `./regcheck` is a thin launcher for `java -jar out/regcheck.jar` (or `target/regcheck.jar`
 > after `mvn package`); `java -jar <jar>` is an equivalent invocation on hosts without the launcher.
 > Time-of-day cutoffs below are **illustrative** — the exact deadline and the regulator's
@@ -151,7 +151,7 @@ is the gate signal.
 
 ### 4.1 `WARNING` handling — the only non-blocking class
 
-At v2.0.0 the rule catalog emits exactly one `WARNING` rule:
+At v2.1.0 the rule catalog emits exactly one `WARNING` rule:
 
 | Rule | Meaning | Default handling | Escalation trigger |
 | --- | --- | --- | --- |
@@ -306,7 +306,7 @@ mvn verify                          # or: JUNIT_JAR=/path/to/junit-console.jar .
 | `2` | Usage/input/config error; unreadable report | Fix files/profile, re-run |
 
 **Finding classes:** severity is fixed by the rule catalog (`com.regcheck.rules.RuleCatalog`) — 22
-`ERROR` rules + 1 `WARNING` rule (`AMOUNT_PRECISION`) as of v2.0.0. To see what a run
+`ERROR` rules + 1 `WARNING` rule (`AMOUNT_PRECISION`) as of v2.1.0. To see what a run
 evaluated, read `checks[]` and `parameters` in `audit_report.json`.
 
 ---

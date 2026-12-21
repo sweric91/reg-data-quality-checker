@@ -168,10 +168,10 @@ public final class Benchmark {
         if (raw instanceof com.sun.management.ThreadMXBean sunBean
                 && sunBean.isThreadAllocatedMemorySupported()) {
             sunBean.setThreadAllocatedMemoryEnabled(true);
-            long before = sunBean.getThreadAllocatedBytes(Thread.currentThread().getId());
+            long before = sunBean.getThreadAllocatedBytes(Thread.currentThread().threadId());
             ValidationResult result = Validator.validate(tradesPath.toString(), summaryPath.toString());
             Map<String, Object> report = Reports.buildReport(result, FIXED_GENERATED_AT);
-            long after = sunBean.getThreadAllocatedBytes(Thread.currentThread().getId());
+            long after = sunBean.getThreadAllocatedBytes(Thread.currentThread().threadId());
             if (!"PASS".equals(report.get("overall_status"))) {
                 throw new IllegalStateException("benchmark dataset is not clean: " + result.status());
             }

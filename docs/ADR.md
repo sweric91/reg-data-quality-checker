@@ -8,9 +8,10 @@ consequences and the alternatives that were rejected.
 | ID | Decision | Status |
 | --- | --- | --- |
 | [ADR-001](#adr-001-exact-decimal-arithmetic-bigdecimal-mathcontext50-instead-of-ieee-754-float) | Exact decimal arithmetic (`BigDecimal`, `MathContext(50)`) instead of IEEE-754 `float` | Accepted (updated for Java) |
-| [ADR-002](#adr-002-zero-dependency-jdk-standard-library-architecture-java-17) | Zero-dependency JDK standard library architecture (Java 17+) for segmented bank environments | Accepted (updated for Java) |
+| [ADR-002](#adr-002-zero-dependency-jdk-standard-library-architecture-java-25) | Zero-dependency JDK standard library architecture (Java 25+ LTS) for segmented bank environments | Accepted (updated for Java 25) |
 | [ADR-003](#adr-003-normalized-sha-256-integrity-evidence-and-its-boundary-to-pki-signatures) | Normalized SHA-256 integrity evidence (`report_sha256`) and its boundary to PKI signatures | Accepted |
-| [ADR-004](#adr-004-python-3-to-java-17-migration-v200) | Python 3 → Java 17 migration (v2.0.0) | Accepted |
+| [ADR-004](#adr-004-python-3-to-java-17-migration-v200) | Python 3 → Java 17 migration (v2.0.0) | Accepted (historical; upgraded by ADR-005) |
+| [ADR-005](#adr-005-java-17--java-25-lts-upgrade-v210) | Java 17 → Java 25 (LTS) upgrade (v2.1.0) | Accepted |
 
 ---
 
@@ -92,9 +93,9 @@ difference nobody explained" is exactly the finding auditors write up.
 
 ---
 
-## ADR-002: Zero-dependency JDK standard library architecture (Java 17+)
+## ADR-002: Zero-dependency JDK standard library architecture (Java 25+)
 
-- **Status:** Accepted (originally 2026-12-18 for Python, updated 2026-12-22 for Java)
+- **Status:** Accepted (originally 2026-12-18 for Python, updated 2026-12-22 for Java 25 LTS)
 - **Deciders:** Regcheck maintainers (reporting controls, application management)
 
 ### Context
@@ -109,18 +110,18 @@ environment:
 - every third-party component adds procurement, licence, vulnerability-scanning (SCA/SBOM)
   and patch-management obligations — a slow review cycle for a reporting control that
   may need to be deployed before the next regulatory deadline;
-- the available runtime is a pinned, vendor-supported JDK (17 or 21 LTS);
+- the available runtime is a pinned, vendor-supported JDK (Java 25 LTS);
 - an auditor will ask *what code and what libraries produced this evidence*, and a
   short, complete dependency list is the cheapest answer.
 
 ### Decision
 
-1. **Runtime code uses the JDK 17+ standard library only.** `java.math.BigDecimal`,
+1. **Runtime code uses the JDK 25+ standard library only.** `java.math.BigDecimal`,
    `java.security.MessageDigest`, `java.time`, `java.nio.file`, `java.util` — no runtime
    dependencies (`pom.xml` has only a `test`-scope JUnit 5 dependency). The JSON reader/
    writer (`com.regcheck.json.Json`) and CSV reader (`com.regcheck.validator.CsvReader`)
    are hand-written so the canonical report bytes stay under our control.
-2. **Two build paths, both JDK-only.** `./build.sh` compiles with `javac --release 17`,
+2. **Two build paths, both JDK-only.** `./build.sh` compiles with `javac --release 25`,
    packages `out/regcheck.jar` and the benchmark, and can run the tests when
    `JUNIT_JAR` points at the JUnit console launcher; `mvn -B verify` is the standard
    Maven path (tests + jar). Neither requires any runtime library download.
@@ -134,7 +135,7 @@ environment:
    - integrity hashing → `MessageDigest("SHA-256")` with canonical JSON serialization;
    - verifiable quality → JUnit 5 unit + randomized property/fuzz tests in
      `src/test/java/`.
-5. **CI covers the supported matrix (Java 17 and Java 21 Temurin on `ubuntu-latest`)**
+5. **CI covers the supported runtime (Java 25 Temurin on `ubuntu-latest`)**
    with Maven, plus a `javac`-only job that uses `./build.sh` and never touches Maven.
 
 ### Consequences
@@ -246,7 +247,7 @@ key lifecycle management.
 
 ## ADR-004: Python 3 → Java 17 migration (v2.0.0)
 
-- **Status:** Accepted
+- **Status:** Accepted (historical record of the v2.0.0 migration; the runtime target was moved to Java 25 LTS by [ADR-005](#adr-005-java-17--java-25-lts-upgrade-v210))
 - **Date:** 2026-12-22
 - **Deciders:** Regcheck maintainers (portfolio owner)
 - **Trigger:** The repository is featured on the owner's LinkedIn/profile as the flagship
@@ -347,6 +348,68 @@ resumes and job applications:
 | Spring Boot / picocli / Jackson rewrite | Adds runtime dependencies, contradicts ADR-002 and inflates a small control tool. |
 | Kotlin / Scala | Also JVM, but the profile and enterprise Java stack are Java 17/21; plain Java stays closest to the owner's day-to-day platform. |
 | Port only the rules, keeping Python CLI | Would leave the repository predominantly Python and break the single-command story. |
+
+---
+
+## ADR-005: Java 17 → Java 25 (LTS) upgrade (v2.1.0)
+
+- **Status:** Accepted
+- **Date:** 2026-12-22
+- **Deciders:** Regcheck maintainers (portfolio owner)
+- **Trigger:** The owner asked to move the portfolio project to Java 25 ("자바 25로
+  바꿔줘") so the repository, CI, profile README and LinkedIn entry showcase the
+  current Java LTS instead of the original Java 17 target.
+
+### Context
+
+- v2.0.0 (ADR-004) was compiled with `--release 17` and CI ran JDK 17 and JDK 21 on
+  Temurin (`ubuntu-latest`).
+- Java 25 is the current LTS (GA September 2025). `actions/setup-java@v4` with
+  `distribution: temurin` and `java-version: '25'` installs it on GitHub-hosted runners.
+- The runtime uses only JDK standard-library APIs. A JDK 25 compile surfaced one
+  deprecated API in the benchmark harness: `Thread.getId()` (deprecated in Java 19 in
+  favour of `Thread.threadId()`). No production source or test needed a code change.
+- Build plugins were checked for JDK 25 class-file support: maven-compiler-plugin must
+  be ≥ 3.14.x and maven-surefire-plugin ≥ 3.5.x to parse class-file version 69.
+
+### Decision
+
+1. **Release target becomes 25** in `pom.xml` (`<maven.compiler.release>25</...>` and
+   maven-compiler-plugin `<release>25</release>`) and in `./build.sh`
+   (`javac --release 25` for main, tests and benchmark).
+2. **CI runs Java 25 only**: the test matrix is `["25"]` (job name
+   `Tests (Java 25)`) and the `javac`-only job sets up JDK 25 — both Temurin on
+   `ubuntu-latest`.
+3. **Build tooling refreshed for JDK 25**: maven-compiler-plugin 3.16.0,
+   maven-surefire-plugin 3.7.0, maven-jar-plugin 3.5.1, JUnit Jupiter 5.14.5
+   (test scope only; runtime dependency count stays at zero).
+4. **Deprecated API removed**: `benchmarks/Benchmark.java` uses
+   `Thread.currentThread().threadId()`.
+5. **No behavioural change**: the 125 tests, 23 rules, 3 profiles, report schema
+   `1.1` and `report_sha256` semantics are unchanged. Because `tool.version` is part
+   of the report payload, the clean-sample hash for a fixed timestamp moves to
+   `17fc69c537d128f2ebdab0bfe7194f66f5dd601d3d054f77ba541baf8c2b0fc6` (tool version
+   `2.1.0`). Tool version becomes `2.1.0`.
+6. **Portfolio surfaces aligned**: the `sweric91/sweric91` profile README and the
+   LinkedIn Featured/Projects entry now read Java 25 and
+   `GitHub Actions CI (Java 25)`.
+
+### Consequences
+
+- **Positive.** Current LTS target; one CI leg instead of a two-version matrix; simpler
+  documentation; measured on Temurin 25.0.5.1 the benchmark improved (10,000 rows
+  0.0917 s vs 0.1512 s validate median; 100,000 rows 0.4863 s vs 0.5417 s).
+- **Negative.** A jar built from this tree targets class-file version 69 and does not
+  run on JDK 17/21 hosts; those hosts must install JDK 25. Restoring older-runtime
+  support would mean dropping `--release 25` and adding a multi-release build.
+
+### Alternatives considered
+
+| Option | Why rejected |
+| --- | --- |
+| Stay on Java 17 / 21 | Keeps the old matrix but contradicts the owner's request and the "current LTS" message of the portfolio. |
+| Compile `--release 17` on JDK 25 and keep a 17/21/25 matrix | Not actually a Java 25 artefact and adds a matrix dimension to maintain for a small control tool. |
+| Multi-release jar | Disproportionate complexity for a single-jar CLI; `--release 25` keeps build and docs simple. |
 
 ---
 

@@ -5,9 +5,9 @@ data model, exact-decimal semantics, rule engine, state transitions,
 reconciliation conservation invariants, time/space complexity, the report
 integrity protocol, and the benchmark evidence.
 
-Version: `regcheck 2.0.0` (Java edition) · report schema `v1.1` · Java 17+ (JDK standard library only at runtime; JUnit 5 test scope only).
+Version: `regcheck 2.1.0` (Java edition, Java 25 LTS) · report schema `v1.1` · Java 25+ (JDK standard library only at runtime; JUnit 5 test scope only).
 
-See [`ADR.md`](ADR.md) ADR-004 for the Python 3 → Java 17 migration record.
+See [`ADR.md`](ADR.md) ADR-004 for the Python 3 → Java migration record and ADR-005 for the Java 17 → Java 25 (LTS) upgrade.
 
 ---
 
@@ -431,18 +431,17 @@ data is clean under default configuration (2-decimal amounts, allowed codes,
 2026 dates, matching summary), 12 portfolio/currency/instrument combinations
 producing 9 distinct `(portfolio, currency)` summary groups, ~3% `CANCELLED`.
 
-Environment: **Java 21.0.13.1 (Temurin), Linux amd64** (`-cp out/classes:out/bench-classes
+Environment: **Java 25.0.5.1 (Temurin, LTS), Linux amd64** (`-cp out/classes:out/bench-classes
 Benchmark`). Timings depend on hardware; run the program locally to reproduce.
 
 | Trades rows | Summary groups | Repeats | validate median (s) | validate min (s) | report median (s) | Total median (s) | Trades/sec | Scaling vs smallest | Allocated MB/run |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10,000 | 9 | 3 | 0.1512 | 0.1140 | 0.0011 | 0.1560 | 66,128 | 1.00x | 53.8 |
-| 100,000 | 9 | 3 | 0.5417 | 0.5115 | 0.0007 | 0.5425 | 184,618 | 3.58x | 536.2 |
+| 10,000 | 9 | 3 | 0.0917 | 0.0847 | 0.0011 | 0.0963 | 109,103 | 1.00x | 49.3 |
+| 100,000 | 9 | 3 | 0.4863 | 0.3937 | 0.0008 | 0.4870 | 205,644 | 5.31x | 488.2 |
 
-- **Scaling:** 10× rows produced **3.58×** validate time — ratio-to-linear
-  `0.36` (the larger size benefits from JIT warm-up), consistent with `O(N)`
-  behavior.
-- **Memory scaling:** 53.8 MB → 536.2 MB of thread-allocated bytes per run for
+- **Scaling:** 10× rows produced **5.31×** validate time — ratio-to-linear
+  `0.53`, consistent with `O(N)` behavior.
+- **Memory scaling:** 49.3 MB → 488.2 MB of thread-allocated bytes per run for
   10× rows (≈10×), consistent with linear space for the loader's row
   materialization. (`Allocated MB/run` is measured with
   `com.sun.management.ThreadMXBean.getThreadAllocatedBytes`, a proxy for the

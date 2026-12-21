@@ -1,5 +1,5 @@
 {
-  "java": "21.0.13.1",
+  "java": "25.0.5.1",
   "platform": "Linux amd64",
   "repeats": 3,
   "seed": 20261218,
@@ -8,24 +8,24 @@
       "rows": 10000,
       "summary_rows": 9,
       "repeats": 3,
-      "validate_median_s": 0.151222278,
-      "validate_min_s": 0.114007781,
-      "report_median_s": 0.001064691,
-      "total_median_s": 0.156014242,
-      "rows_per_second": 66127.82278018587,
-      "allocated_mb_per_run": 53.82978820800781,
+      "validate_median_s": 0.091656275,
+      "validate_min_s": 0.084721601,
+      "report_median_s": 0.001059421,
+      "total_median_s": 0.096266229,
+      "rows_per_second": 109103.27743517834,
+      "allocated_mb_per_run": 49.32438659667969,
       "status": "PASS"
     },
     {
       "rows": 100000,
       "summary_rows": 9,
       "repeats": 3,
-      "validate_median_s": 0.541658738,
-      "validate_min_s": 0.511494996,
-      "report_median_s": 7.0206E-4,
-      "total_median_s": 0.5424880879999999,
-      "rows_per_second": 184618.08696973333,
-      "allocated_mb_per_run": 536.2232131958008,
+      "validate_median_s": 0.486276158,
+      "validate_min_s": 0.393731602,
+      "report_median_s": 7.70501E-4,
+      "total_median_s": 0.487046659,
+      "rows_per_second": 205644.4642716783,
+      "allocated_mb_per_run": 488.1538391113281,
       "status": "PASS"
     }
   ]
