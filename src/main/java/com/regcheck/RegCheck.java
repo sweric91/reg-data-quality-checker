@@ -15,7 +15,11 @@ package com.regcheck;
  *   <li>{@code com.regcheck.report} - audit report generation (Markdown + JSON) and integrity hashes</li>
  *   <li>{@code com.regcheck.cli} - command-line interface</li>
  *   <li>{@code com.regcheck.json} - minimal JSON reader/writer</li>
+ *   <li>{@code com.regcheck.util} - path helpers</li>
  * </ul>
+ *
+ * <p>Design decisions are recorded in {@code docs/ADR.md} (including ADR-004, the
+ * Python 3 to Java 17 migration) and the operating model in {@code docs/TPM_RUNBOOK.md}.
  */
 public final class RegCheck {
 
